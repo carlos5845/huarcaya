@@ -121,11 +121,16 @@ class SaleController extends Controller
     {
         $fromQuotation = null;
         if ($request->has('from_quotation')) {
-            $fromQuotation = Quotation::with(['customer', 'lines.product.unit', 'lines.product.inventories' => function ($q) {
-                if (Auth::user()->default_branch_id) {
-                    $q->where('branch_id', Auth::user()->default_branch_id);
-                }
-            }])
+            $fromQuotation = Quotation::with([
+                'customer',
+                'lines' => fn ($q) => $q->where('item_type', 'PRODUCT')->whereNotNull('product_id'),
+                'lines.product.unit',
+                'lines.product.inventories' => function ($q) {
+                    if (Auth::user()->default_branch_id) {
+                        $q->where('branch_id', Auth::user()->default_branch_id);
+                    }
+                },
+            ])
                 ->where('company_id', Auth::user()->company_id)
                 ->find($request->input('from_quotation'));
         }

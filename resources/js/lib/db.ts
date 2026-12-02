@@ -171,6 +171,26 @@ export interface LocalRecentTransfer {
     status: string;
 }
 
+export interface LocalServiceCatalog {
+    id: number;
+    uuid: string;
+    code: string;
+    category: string | null;
+    name: string;
+    description: string | null;
+    default_unit: string;
+    reference_price: number;
+    estimated_unit_cost: number;
+    accounting_account_code: string;
+    subject_to_detraction: boolean;
+    detraction_rate: number;
+    default_cost_breakdown?: { labor?: number; transport?: number; consumables?: number; others?: number } | null;
+    default_activities?: Array<{ order: number; text: string; notes?: string | null }> | null;
+    default_specifications?: Array<{ key: string; value: string }> | null;
+    default_deliverables?: string[] | null;
+    default_conditions?: string | null;
+}
+
 export interface LocalOfflineSale {
     id?: number;
     uuid: string;
@@ -254,6 +274,7 @@ class SimaqLocalDB extends Dexie {
     recentPurchases!: EntityTable<LocalRecentPurchase, 'id'>;
     recentQuotations!: EntityTable<LocalRecentQuotation, 'id'>;
     recentTransfers!: EntityTable<LocalRecentTransfer, 'id'>;
+    serviceCatalogs!: EntityTable<LocalServiceCatalog, 'id'>;
     offlineSales!: EntityTable<LocalOfflineSale, 'id'>;
     offlinePurchases!: EntityTable<LocalOfflinePurchase, 'id'>;
     syncQueue!: EntityTable<SyncQueueItem, 'id'>;
@@ -282,6 +303,9 @@ class SimaqLocalDB extends Dexie {
             recentPurchases: 'id, uuid, branch_id, supplier_id, purchase_number, status, document_date',
             recentQuotations: 'id, uuid, branch_id, customer_id, quotation_number, status, operation_date',
             recentTransfers: 'id, uuid, source_branch_id, destination_branch_id, transfer_number, status',
+        });
+        this.version(4).stores({
+            serviceCatalogs: 'id, uuid, code, category, name',
         });
     }
 }

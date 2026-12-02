@@ -262,46 +262,177 @@
             </div>
         </div>
 
-        <!-- Tabla de Repuestos Cotizados -->
-        <table class="table-items">
-            <thead>
-                <tr>
-                    <th style="width: 35px;" class="text-center">#</th>
-                    <th style="width: 110px;">Código Ref.</th>
-                    <th>Descripción de Repuesto / Producto</th>
-                    <th style="width: 50px;" class="text-center">U.M.</th>
-                    <th style="width: 60px;" class="text-right">Cant.</th>
-                    <th style="width: 80px;" class="text-right">P. Unit</th>
-                    <th style="width: 90px;" class="text-right">Total</th>
-                </tr>
-            </thead>
-            <tbody>
-                @foreach($quotation->lines as $index => $line)
+        @php
+            $sym = $quotation->currency_code === 'USD' ? '$' : 'S/';
+            $groupByType = (bool) ($quotation->group_by_item_type ?? true);
+            $goodsLines = $quotation->lines->filter(fn($l) => in_array($l->item_type ?? 'PRODUCT', ['SUPPLY', 'PRODUCT'], true))->values();
+            $serviceLines = $quotation->lines->filter(fn($l) => in_array($l->item_type ?? 'PRODUCT', ['SERVICE', 'CUSTOM'], true))->values();
+            $hasBothSections = $goodsLines->isNotEmpty() && $serviceLines->isNotEmpty();
+            $bnDetractionAccount = isset($bankAccounts)
+                ? $bankAccounts->first(fn($acc) => str_contains(mb_strtolower($acc->bank_name ?? ''), 'naci') || str_contains(mb_strtolower($acc->account_type ?? ''), 'detrac'))
+                : null;
+        @endphp
+
+        @if($groupByType && ($serviceLines->isNotEmpty() || $goodsLines->contains(fn($l) => ($l->item_type ?? 'PRODUCT') === 'SUPPLY')))
+            @if($goodsLines->isNotEmpty())
+                <div style="font-size: 11px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.4px; margin: 10px 0 6px 0; border-left: 4px solid #2563eb; padding-left: 8px;">
+                    I. SUMINISTROS Y PRODUCTOS
+                </div>
+                <table class="table-items">
+                    <thead>
+                        <tr>
+                            <th style="width: 35px;" class="text-center">#</th>
+                            <th style="width: 95px;">Código / Ref.</th>
+                            <th>Descripción de Suministro / Producto</th>
+                            <th style="width: 55px;" class="text-center">U.M.</th>
+                            <th style="width: 55px;" class="text-right">Cant.</th>
+                            <th style="width: 80px;" class="text-right">P. Unit</th>
+                            <th style="width: 90px;" class="text-right">Importe</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach($goodsLines as $index => $line)
+                            <tr>
+                                <td class="text-center">{{ $index + 1 }}</td>
+                                <td style="font-family: monospace; font-weight: 700;">{{ $line->product_reference_snapshot ?? '-' }}</td>
+                                <td>
+                                    <div style="font-weight: 700;">{{ $line->product_name_snapshot }}</div>
+                                    @if($line->description)
+                                        <div style="font-size: 10px; color: #334155; margin-top: 2px;">{{ $line->description }}</div>
+                                    @endif
+                                    @if(!empty($line->supply_components))
+                                        <div style="margin-top: 4px; font-size: 9.5px; color: #334155;">
+                                            <strong>Materiales incluidos:</strong>
+                                            <ul style="margin: 2px 0 0 14px; padding: 0;">
+                                                @foreach($line->supply_components as $comp)
+                                                    <li>{{ $comp['text'] ?? '' }} @if(!empty($comp['qty'])) ({{ $comp['qty'] }} {{ $comp['unit'] ?? '' }}) @endif</li>
+                                                @endforeach
+                                            </ul>
+                                        </div>
+                                    @endif
+                                    @if($line->is_special_order)
+                                        <span class="badge-special">Pedido Especial: {{ $line->delivery_time_line ?? '3-5 días hábiles' }}</span>
+                                    @endif
+                                    @if($line->notes)
+                                        <div style="font-size: 9.5px; color: #64748b; font-style: italic;">{{ $line->notes }}</div>
+                                    @endif
+                                </td>
+                                <td class="text-center">{{ $line->unit_code_snapshot }}</td>
+                                <td class="text-right" style="font-weight: 700;">{{ number_format($line->quantity, 2) }}</td>
+                                <td class="text-right">{{ $sym }} {{ number_format($line->unit_price, 2) }}</td>
+                                <td class="text-right" style="font-weight: 700;">{{ $sym }} {{ number_format($line->line_total, 2) }}</td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            @endif
+
+            @if($serviceLines->isNotEmpty())
+                <div style="font-size: 11px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.4px; margin: 12px 0 6px 0; border-left: 4px solid #0284c7; padding-left: 8px;">
+                    {{ $goodsLines->isNotEmpty() ? 'II.' : 'I.' }} SERVICIOS TÉCNICOS Y ALCANCE
+                </div>
+                <table class="table-items">
+                    <thead>
+                        <tr>
+                            <th style="width: 35px;" class="text-center">#</th>
+                            <th style="width: 85px;">Código</th>
+                            <th>Servicio, Actividades, Especificaciones y Entregables</th>
+                            <th style="width: 65px;" class="text-center">Unidad</th>
+                            <th style="width: 55px;" class="text-right">Cant.</th>
+                            <th style="width: 80px;" class="text-right">P. Unit</th>
+                            <th style="width: 90px;" class="text-right">Importe</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach($serviceLines as $index => $line)
+                            <tr>
+                                <td class="text-center">{{ $index + 1 }}</td>
+                                <td style="font-family: monospace; font-weight: 700;">{{ $line->product_reference_snapshot ?? 'SRV' }}</td>
+                                <td>
+                                    <div style="font-weight: 700; color: #0f172a;">{{ $line->product_name_snapshot }}</div>
+                                    @if($line->description)
+                                        <div style="font-size: 10px; color: #334155; margin-top: 2px;">{{ $line->description }}</div>
+                                    @endif
+                                    @if(!empty($line->technical_activities))
+                                        <div style="margin-top: 4px; font-size: 9.5px; color: #1e293b;">
+                                            <strong>Actividades incluidas:</strong>
+                                            <ul style="margin: 2px 0 0 14px; padding: 0;">
+                                                @foreach($line->technical_activities as $act)
+                                                    <li>{{ $act['text'] ?? '' }}</li>
+                                                @endforeach
+                                            </ul>
+                                        </div>
+                                    @endif
+                                    @if(!empty($line->technical_specifications))
+                                        <div style="margin-top: 4px; font-size: 9.5px; color: #334155;">
+                                            <strong>Especificaciones técnicas:</strong>
+                                            @foreach($line->technical_specifications as $spec)
+                                                <span>{{ $spec['key'] ?? '' }}: <strong>{{ $spec['value'] ?? '' }}</strong>{{ !$loop->last ? ' · ' : '' }}</span>
+                                            @endforeach
+                                        </div>
+                                    @endif
+                                    @if(!empty($line->technical_deliverables))
+                                        <div style="margin-top: 4px; font-size: 9.5px; color: #0f766e;">
+                                            <strong>Entregables:</strong> {{ implode(' · ', $line->technical_deliverables) }}
+                                        </div>
+                                    @endif
+                                    @if($line->particular_conditions)
+                                        <div style="margin-top: 3px; font-size: 9px; color: #64748b;">
+                                            <strong>Condiciones:</strong> {{ $line->particular_conditions }}
+                                        </div>
+                                    @endif
+                                </td>
+                                <td class="text-center">{{ $line->unit_code_snapshot }}</td>
+                                <td class="text-right" style="font-weight: 700;">{{ number_format($line->quantity, 2) }}</td>
+                                <td class="text-right">{{ $sym }} {{ number_format($line->unit_price, 2) }}</td>
+                                <td class="text-right" style="font-weight: 700;">{{ $sym }} {{ number_format($line->line_total, 2) }}</td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            @endif
+        @else
+            <!-- Tabla única clásica (retrocompatible para cotizaciones solo de repuestos) -->
+            <table class="table-items">
+                <thead>
                     <tr>
-                        <td class="text-center">{{ $index + 1 }}</td>
-                        <td style="font-family: monospace; font-weight: 700;">{{ $line->product_reference_snapshot }}</td>
-                        <td>
-                            <div style="font-weight: 600;">{{ $line->product_name_snapshot }}</div>
-                            @if($line->is_special_order)
-                                <span class="badge-special">⚠️ Pedido Especial: {{ $line->delivery_time_line ?? '3-5 días hábiles' }}</span>
-                            @endif
-                            @if($line->notes)
-                                <div style="font-size: 10px; color: #64748b; font-style: italic;">{{ $line->notes }}</div>
-                            @endif
-                        </td>
-                        <td class="text-center">{{ $line->unit_code_snapshot }}</td>
-                        <td class="text-right" style="font-weight: 700;">{{ number_format($line->quantity, 2) }}</td>
-                        <td class="text-right">{{ $quotation->currency_code === 'USD' ? '$' : 'S/' }} {{ number_format($line->unit_price, 2) }}</td>
-                        <td class="text-right" style="font-weight: 700;">{{ $quotation->currency_code === 'USD' ? '$' : 'S/' }} {{ number_format($line->line_total, 2) }}</td>
+                        <th style="width: 35px;" class="text-center">#</th>
+                        <th style="width: 110px;">Código Ref.</th>
+                        <th>Descripción de Repuesto / Concepto</th>
+                        <th style="width: 50px;" class="text-center">U.M.</th>
+                        <th style="width: 60px;" class="text-right">Cant.</th>
+                        <th style="width: 80px;" class="text-right">P. Unit</th>
+                        <th style="width: 90px;" class="text-right">Total</th>
                     </tr>
-                @endforeach
-            </tbody>
-        </table>
+                </thead>
+                <tbody>
+                    @foreach($quotation->lines as $index => $line)
+                        <tr>
+                            <td class="text-center">{{ $index + 1 }}</td>
+                            <td style="font-family: monospace; font-weight: 700;">{{ $line->product_reference_snapshot ?? '-' }}</td>
+                            <td>
+                                <div style="font-weight: 600;">{{ $line->product_name_snapshot }}</div>
+                                @if($line->is_special_order)
+                                    <span class="badge-special">Pedido Especial: {{ $line->delivery_time_line ?? '3-5 días hábiles' }}</span>
+                                @endif
+                                @if($line->notes)
+                                    <div style="font-size: 10px; color: #64748b; font-style: italic;">{{ $line->notes }}</div>
+                                @endif
+                            </td>
+                            <td class="text-center">{{ $line->unit_code_snapshot }}</td>
+                            <td class="text-right" style="font-weight: 700;">{{ number_format($line->quantity, 2) }}</td>
+                            <td class="text-right">{{ $sym }} {{ number_format($line->unit_price, 2) }}</td>
+                            <td class="text-right" style="font-weight: 700;">{{ $sym }} {{ number_format($line->line_total, 2) }}</td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        @endif
 
         <!-- Resumen Financiero y Sección de Cuentas Bancarias -->
         <div class="summary-container">
             <div class="banks-box">
-                <div class="banks-title">💳 Cuentas Bancarias para Depósito o Transferencia</div>
+                <div class="banks-title">Cuentas Bancarias para Depósito o Transferencia</div>
                 @if(isset($bankAccounts) && $bankAccounts->count() > 0)
                     @foreach($bankAccounts as $acc)
                         <div class="bank-item">
@@ -316,34 +447,63 @@
                         Consultar cuentas de recaudación autorizadas con su asesor de ventas.
                     </div>
                 @endif
+
+                @if($quotation->subject_to_detraction)
+                    <div style="margin-top: 8px; padding: 6px 8px; border: 1px solid #d97706; background-color: #fffbeb; border-radius: 4px; font-size: 9.5px; color: #92400e;">
+                        <strong>AVISO SPOT (DETRACCIÓN SUNAT):</strong> Operación sujeta al Sistema de Detracciones ({{ number_format($quotation->detraction_rate ?? 12, 2) }}% = <strong>{{ $sym }} {{ number_format($quotation->detraction_amount ?? 0, 2) }}</strong>).
+                        @if($bnDetractionAccount)
+                            <br>Cuenta Detracciones BN: <strong>{{ $bnDetractionAccount->account_number }}</strong>
+                        @else
+                            <br>Solicitar N° de Cuenta de Detracciones del Banco de la Nación al emitir factura.
+                        @endif
+                    </div>
+                @endif
             </div>
 
             <div class="totals-box">
+                @if($hasBothSections && ((float) $quotation->supplies_subtotal > 0 || (float) $quotation->services_subtotal > 0))
+                    <div class="totals-row" style="font-size: 10px; color: #475569;">
+                        <span>Subtotal Suministros / Bienes:</span>
+                        <span>{{ $sym }} {{ number_format($quotation->supplies_subtotal, 2) }}</span>
+                    </div>
+                    <div class="totals-row" style="font-size: 10px; color: #475569;">
+                        <span>Subtotal Servicios Técnicos:</span>
+                        <span>{{ $sym }} {{ number_format($quotation->services_subtotal, 2) }}</span>
+                    </div>
+                @endif
                 <div class="totals-row">
                     <span>Op. Gravadas (Subtotal):</span>
-                    <span>{{ $quotation->currency_code === 'USD' ? '$' : 'S/' }} {{ number_format($quotation->subtotal_amount, 2) }}</span>
+                    <span>{{ $sym }} {{ number_format($quotation->subtotal_amount, 2) }}</span>
                 </div>
                 @if($quotation->discount_amount > 0)
                     <div class="totals-row" style="color: #16a34a;">
                         <span>Descuento Comercial:</span>
-                        <span>- {{ $quotation->currency_code === 'USD' ? '$' : 'S/' }} {{ number_format($quotation->discount_amount, 2) }}</span>
+                        <span>- {{ $sym }} {{ number_format($quotation->discount_amount, 2) }}</span>
                     </div>
                 @endif
                 <div class="totals-row">
                     <span>I.G.V. (18%):</span>
-                    <span>{{ $quotation->currency_code === 'USD' ? '$' : 'S/' }} {{ number_format($quotation->tax_amount, 2) }}</span>
+                    <span>{{ $sym }} {{ number_format($quotation->tax_amount, 2) }}</span>
                 </div>
                 <div class="totals-row grand-total">
                     <span>TOTAL A PAGAR:</span>
-                    <span>{{ $quotation->currency_code === 'USD' ? '$' : 'S/' }} {{ number_format($quotation->total_amount, 2) }}</span>
+                    <span>{{ $sym }} {{ number_format($quotation->total_amount, 2) }}</span>
                 </div>
             </div>
         </div>
 
-        <!-- Condiciones Legales y Notas -->
-        @if($quotation->notes)
-            <div style="margin-bottom: 12px; font-size: 11px;">
-                <strong>Observaciones comerciales:</strong> {{ $quotation->notes }}
+        <!-- Condiciones Comerciales, Garantía, Exclusiones y Notas -->
+        @if($quotation->warranty || $quotation->exclusions || $quotation->notes)
+            <div style="margin-bottom: 10px; font-size: 10.5px; line-height: 1.5;">
+                @if($quotation->warranty)
+                    <div><strong>Garantía:</strong> {{ $quotation->warranty }}</div>
+                @endif
+                @if($quotation->exclusions)
+                    <div><strong>Exclusiones:</strong> {{ $quotation->exclusions }}</div>
+                @endif
+                @if($quotation->notes)
+                    <div><strong>Observaciones comerciales:</strong> {{ $quotation->notes }}</div>
+                @endif
             </div>
         @endif
 

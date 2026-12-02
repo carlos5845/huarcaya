@@ -19,6 +19,8 @@ class Quotation extends Model
         'customer_id',
         'series',
         'correlative',
+        'revision',
+        'parent_quotation_id',
         'quotation_number',
         'operation_date',
         'valid_until_date',
@@ -26,11 +28,19 @@ class Quotation extends Model
         'currency_code',
         'exchange_rate',
         'subtotal_amount',
+        'supplies_subtotal',
+        'services_subtotal',
         'discount_amount',
         'tax_amount',
         'total_amount',
+        'estimated_cost_total',
         'tax_mode',
+        'group_by_item_type',
+        'subject_to_detraction',
+        'detraction_rate',
+        'detraction_amount',
         'status',
+        'quotation_type',
         'customer_name_snapshot',
         'customer_document_snapshot',
         'customer_address_snapshot',
@@ -38,6 +48,8 @@ class Quotation extends Model
         'customer_email_snapshot',
         'payment_terms',
         'delivery_time',
+        'warranty',
+        'exclusions',
         'notes',
         'converted_sale_id',
         'converted_at',
@@ -49,11 +61,19 @@ class Quotation extends Model
         'operation_date' => 'datetime',
         'valid_until_date' => 'date',
         'validity_days' => 'integer',
+        'revision' => 'integer',
         'exchange_rate' => 'decimal:4',
         'subtotal_amount' => 'decimal:2',
+        'supplies_subtotal' => 'decimal:2',
+        'services_subtotal' => 'decimal:2',
         'discount_amount' => 'decimal:2',
         'tax_amount' => 'decimal:2',
         'total_amount' => 'decimal:2',
+        'estimated_cost_total' => 'decimal:2',
+        'group_by_item_type' => 'boolean',
+        'subject_to_detraction' => 'boolean',
+        'detraction_rate' => 'decimal:2',
+        'detraction_amount' => 'decimal:2',
         'converted_at' => 'datetime',
     ];
 
@@ -89,7 +109,22 @@ class Quotation extends Model
 
     public function lines(): HasMany
     {
-        return $this->hasMany(QuotationLine::class);
+        return $this->hasMany(QuotationLine::class)->orderBy('sort_order')->orderBy('id');
+    }
+
+    public function parentQuotation(): BelongsTo
+    {
+        return $this->belongsTo(Quotation::class, 'parent_quotation_id');
+    }
+
+    public function revisions(): HasMany
+    {
+        return $this->hasMany(Quotation::class, 'parent_quotation_id')->orderBy('revision');
+    }
+
+    public function workOrders(): HasMany
+    {
+        return $this->hasMany(ServiceWorkOrder::class);
     }
 
     /**
@@ -111,14 +146,20 @@ class Quotation extends Model
     }
 
     /**
-     * Calcula el siguiente número correlativo formateado (000001) para una serie dada.
+     * Calcula el siguiente número correlativo formateado (000001) para una serie dada,
+     * aplicando lockForUpdate() para prevenir colisiones concurrentes.
      */
-    public static function nextCorrelativeForSeries(int $branchId, string $series): string
+    public static function nextCorrelativeForSeries(int $branchId, string $series, bool $lock = false): string
     {
-        $lastQuotation = static::where('branch_id', $branchId)
+        $query = static::where('branch_id', $branchId)
             ->where('series', $series)
-            ->orderByDesc('id')
-            ->first();
+            ->orderByDesc('id');
+
+        if ($lock) {
+            $query->lockForUpdate();
+        }
+
+        $lastQuotation = $query->first();
 
         if (! $lastQuotation || ! ctype_digit((string) $lastQuotation->correlative)) {
             return '000001';

@@ -19,6 +19,7 @@ import {
     UserCheck,
     Building,
     ShieldAlert,
+    Wrench,
 } from 'lucide-react';
 import AppLogo from '@/components/app-logo';
 import { NavMain } from '@/components/nav-main';
@@ -76,6 +77,11 @@ export function AppSidebar() {
             title: 'Cotizaciones',
             href: '/quotations',
             icon: Calculator,
+        });
+        salesItems.push({
+            title: 'Catálogo de Servicios',
+            href: '/services',
+            icon: Wrench,
         });
     }
     if (hasPerm('view_sales')) {

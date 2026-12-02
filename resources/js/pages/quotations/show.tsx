@@ -23,7 +23,11 @@ import {
     Tag,
     Layers,
     Share2,
-    Check
+    Check,
+    Copy,
+    Edit,
+    TrendingUp,
+    Wrench
 } from 'lucide-react';
 import React, { useState } from 'react';
 import { toast } from 'sonner';
@@ -37,11 +41,15 @@ import { useConfirmDialog } from '@/hooks/use-confirm';
 
 type QuotationLine = {
     id: number;
+    item_type?: 'PRODUCT' | 'SUPPLY' | 'SERVICE' | 'CUSTOM';
+    accounting_account_code?: string;
     product_reference_snapshot: string;
     product_name_snapshot: string;
+    description?: string | null;
     unit_code_snapshot: string;
     quantity: number;
     unit_price: number;
+    unit_cost_base?: number;
     line_subtotal: number;
     discount_amount: number;
     tax_amount: number;
@@ -49,9 +57,25 @@ type QuotationLine = {
     is_special_order: boolean;
     delivery_time_line?: string | null;
     notes?: string | null;
+    particular_conditions?: string | null;
+    technical_activities?: Array<{ order: number; text: string; notes?: string | null }> | null;
+    technical_specifications?: Array<{ key: string; value: string }> | null;
+    technical_deliverables?: string[] | null;
+    supply_components?: Array<{ product_id?: number | null; text: string; qty: number; unit: string }> | null;
     product?: {
         inventories?: Array<{ quantity: number }>;
     };
+};
+
+type WorkOrder = {
+    id: number;
+    order_number: string;
+    title: string;
+    status: 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
+    cost_center_code?: string | null;
+    estimated_cost: number;
+    actual_executed_cost: number;
+    completed_at?: string | null;
 };
 
 type BankAccount = {
@@ -74,10 +98,18 @@ type Quotation = {
     currency_code: string;
     exchange_rate: number;
     subtotal_amount: number;
+    supplies_subtotal?: number;
+    services_subtotal?: number;
     discount_amount: number;
     tax_amount: number;
     total_amount: number;
+    estimated_cost_total?: number;
     tax_mode: string;
+    quotation_type?: 'PRODUCTS' | 'SERVICES' | 'MIXED';
+    revision?: number;
+    subject_to_detraction?: boolean;
+    detraction_rate?: number | null;
+    detraction_amount?: number;
     status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CONVERTED';
     customer_name_snapshot: string;
     customer_document_snapshot: string | null;
@@ -86,12 +118,16 @@ type Quotation = {
     customer_email_snapshot: string | null;
     payment_terms: string | null;
     delivery_time: string | null;
+    warranty?: string | null;
+    exclusions?: string | null;
     notes: string | null;
     branch: { id: number; name: string; address?: string | null };
     creator: { id: number; name: string } | null;
     converted_sale?: { id: number; sale_number: string } | null;
     converted_by?: { id: number; name: string } | null;
     converted_at?: string | null;
+    work_orders?: WorkOrder[];
+    revisions?: Array<{ id: number; quotation_number: string; revision: number; status: string }>;
     lines: QuotationLine[];
 };
 
@@ -99,9 +135,10 @@ type Props = {
     quotation: Quotation;
     bank_accounts: BankAccount[];
     is_expired: boolean;
+    can_edit?: boolean;
 };
 
-export default function QuotationsShow({ quotation, bank_accounts, is_expired }: Props) {
+export default function QuotationsShow({ quotation, bank_accounts, is_expired, can_edit = false }: Props) {
     const { confirm, dialogProps } = useConfirmDialog();
     const isPEN = quotation.currency_code === 'PEN';
     const currencySymbol = isPEN ? 'S/' : '$';
@@ -214,6 +251,27 @@ export default function QuotationsShow({ quotation, bank_accounts, is_expired }:
                             Imprimir Cotización (A4)
                         </Button>
 
+                        {can_edit && (
+                            <Button asChild variant="outline" size="sm" className="gap-1.5 text-xs">
+                                <Link href={`/quotations/${quotation.id}/edit`}>
+                                    <Edit className="h-4 w-4" /> Editar
+                                </Link>
+                            </Button>
+                        )}
+
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            className="gap-1.5 text-xs"
+                            onClick={() =>
+                                router.post(`/quotations/${quotation.id}/revision`, {}, {
+                                    onSuccess: () => toast.success('Nueva revisión creada correctamente'),
+                                })
+                            }
+                        >
+                            <Copy className="h-4 w-4" /> Crear Revisión
+                        </Button>
+
                         {quotation.status !== 'CONVERTED' && (
                             <>
                                 {quotation.status !== 'APPROVED' && (
@@ -234,7 +292,7 @@ export default function QuotationsShow({ quotation, bank_accounts, is_expired }:
                                 >
                                     <Link href={`/quotations/${quotation.id}/convert-to-sale`}>
                                         <ArrowRightCircle className="h-4 w-4" />
-                                        Facturar / Convertir a Venta
+                                        {quotation.quotation_type === 'SERVICES' ? 'Generar Órdenes de Servicio' : 'Convertir / Facturar'}
                                     </Link>
                                 </Button>
                             </>
@@ -451,10 +509,47 @@ export default function QuotationsShow({ quotation, bank_accounts, is_expired }:
                                                         {line.product_reference_snapshot}
                                                     </span>
                                                 </TableCell>
-                                                <TableCell className="space-y-1 py-3">
-                                                    <div className="font-semibold text-xs text-foreground">
-                                                        {line.product_name_snapshot}
+                                                <TableCell className="space-y-1.5 py-3">
+                                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                                        <span className="font-semibold text-xs text-foreground">
+                                                            {line.product_name_snapshot}
+                                                        </span>
+                                                        {line.item_type && (
+                                                            <Badge variant="outline" className="text-[10px] font-mono">
+                                                                {line.item_type} · {line.accounting_account_code || '70111'}
+                                                            </Badge>
+                                                        )}
                                                     </div>
+                                                    {line.description && (
+                                                        <div className="text-[11px] text-muted-foreground">{line.description}</div>
+                                                    )}
+                                                    {line.supply_components && line.supply_components.length > 0 && (
+                                                        <div className="text-[11px] text-muted-foreground pl-2 border-l-2 border-indigo-500/40 space-y-0.5">
+                                                            <span className="font-semibold text-foreground/80">Materiales incluidos:</span>
+                                                            {line.supply_components.map((c, i) => (
+                                                                <div key={i}>• {c.text} ({c.qty} {c.unit})</div>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                    {line.technical_activities && line.technical_activities.length > 0 && (
+                                                        <div className="text-[11px] text-muted-foreground pl-2 border-l-2 border-sky-500/40 space-y-0.5">
+                                                            <span className="font-semibold text-foreground/80">Actividades:</span>
+                                                            {line.technical_activities.map((a, i) => (
+                                                                <div key={i}>• {a.text}</div>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                    {line.technical_specifications && line.technical_specifications.length > 0 && (
+                                                        <div className="text-[11px] text-muted-foreground">
+                                                            <strong className="text-foreground/80">Espec.:</strong>{' '}
+                                                            {line.technical_specifications.map((s) => `${s.key}: ${s.value}`).join(' · ')}
+                                                        </div>
+                                                    )}
+                                                    {line.technical_deliverables && line.technical_deliverables.length > 0 && (
+                                                        <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                                                            <strong>Entregables:</strong> {line.technical_deliverables.join(' · ')}
+                                                        </div>
+                                                    )}
                                                     {line.is_special_order && (
                                                         <div className="inline-flex items-center gap-1.5 text-[10px] bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-full font-semibold">
                                                             <Clock className="h-3 w-3" />
@@ -510,10 +605,22 @@ export default function QuotationsShow({ quotation, bank_accounts, is_expired }:
                                 </div>
                             </div>
 
-                            {/* Resumen Contable */}
-                            <div className="w-full sm:w-80 space-y-2 text-xs border border-border/60 rounded-xl p-4 bg-card shadow-xs">
+                            {/* Resumen Contable + SPOT + Rentabilidad Interna */}
+                            <div className="w-full sm:w-96 space-y-2 text-xs border border-border/60 rounded-xl p-4 bg-card shadow-xs">
+                                {Number(quotation.supplies_subtotal || 0) > 0 && Number(quotation.services_subtotal || 0) > 0 && (
+                                    <>
+                                        <div className="flex justify-between text-muted-foreground">
+                                            <span>Subtotal Suministros (701):</span>
+                                            <span className="font-mono">{currencySymbol} {Number(quotation.supplies_subtotal).toFixed(2)}</span>
+                                        </div>
+                                        <div className="flex justify-between text-muted-foreground">
+                                            <span>Subtotal Servicios (704):</span>
+                                            <span className="font-mono">{currencySymbol} {Number(quotation.services_subtotal).toFixed(2)}</span>
+                                        </div>
+                                    </>
+                                )}
                                 <div className="flex justify-between text-muted-foreground">
-                                    <span>Subtotal Operaciones:</span>
+                                    <span>Base Imponible (sin IGV):</span>
                                     <span className="font-mono font-semibold text-foreground">{currencySymbol} {Number(quotation.subtotal_amount).toFixed(2)}</span>
                                 </div>
                                 {Number(quotation.discount_amount) > 0 && (
@@ -532,10 +639,88 @@ export default function QuotationsShow({ quotation, bank_accounts, is_expired }:
                                         {currencySymbol} {Number(quotation.total_amount).toFixed(2)}
                                     </span>
                                 </div>
+                                {quotation.subject_to_detraction && (
+                                    <div className="mt-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-300">
+                                        <strong>SPOT ({Number(quotation.detraction_rate || 12).toFixed(0)}%):</strong>{' '}
+                                        {currencySymbol} {Number(quotation.detraction_amount || 0).toFixed(2)} · Neto comercial:{' '}
+                                        <strong>{currencySymbol} {(Number(quotation.total_amount) - Number(quotation.detraction_amount || 0)).toFixed(2)}</strong>
+                                    </div>
+                                )}
+                                {(() => {
+                                    const base = Number(quotation.subtotal_amount || 0);
+                                    const cost = Number(quotation.estimated_cost_total || 0);
+                                    const margin = base - cost;
+                                    const pct = base > 0 ? ((margin / base) * 100).toFixed(1) : '0.0';
+                                    return (
+                                        <div className="mt-2 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/25 text-[11px] space-y-0.5">
+                                            <div className="flex items-center justify-between font-semibold text-emerald-700 dark:text-emerald-400">
+                                                <span className="flex items-center gap-1"><TrendingUp className="h-3.5 w-3.5" /> Margen Interno (sin IGV)</span>
+                                                <span className="font-mono">{pct}%</span>
+                                            </div>
+                                            <div className="flex justify-between text-muted-foreground">
+                                                <span>Costo Est.: {currencySymbol} {cost.toFixed(2)}</span>
+                                                <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                                                    +{currencySymbol} {margin.toFixed(2)}
+                                                </span>
+                                            </div>
+                                        </div>
+                                    );
+                                })()}
                             </div>
                         </div>
                     </CardContent>
                 </Card>
+
+                {/* Órdenes de Servicio Generadas (Puente Operativo y Centro de Costos Clase 9) */}
+                {quotation.work_orders && quotation.work_orders.length > 0 && (
+                    <Card className="border border-sky-500/30 shadow-xs">
+                        <CardHeader className="pb-3 bg-sky-500/5 border-b">
+                            <CardTitle className="text-sm font-semibold flex items-center gap-2 text-sky-700 dark:text-sky-400">
+                                <Wrench className="h-4 w-4" />
+                                Órdenes de Servicio Generadas ({quotation.work_orders.length}) — Centro de Costos (Clase 9 / Cta. 694)
+                            </CardTitle>
+                        </CardHeader>
+                        <CardContent className="p-4 space-y-2.5">
+                            {quotation.work_orders.map((wo) => (
+                                <div key={wo.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border bg-card p-3 text-xs">
+                                    <div className="space-y-0.5">
+                                        <div className="flex items-center gap-2">
+                                            <span className="font-mono font-bold text-primary">{wo.order_number}</span>
+                                            <span className="font-semibold text-foreground">{wo.title}</span>
+                                            {wo.cost_center_code && (
+                                                <Badge variant="outline" className="font-mono text-[10px]">{wo.cost_center_code}</Badge>
+                                            )}
+                                        </div>
+                                        <div className="text-[11px] text-muted-foreground">
+                                            Costo Est.: <strong className="font-mono">{currencySymbol} {Number(wo.estimated_cost).toFixed(2)}</strong>
+                                            {' · '}
+                                            Costo Real Ejecutado: <strong className="font-mono">{currencySymbol} {Number(wo.actual_executed_cost).toFixed(2)}</strong>
+                                        </div>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                        {(['PENDING', 'IN_PROGRESS', 'COMPLETED'] as const).map((st) => (
+                                            <Button
+                                                key={st}
+                                                size="sm"
+                                                variant={wo.status === st ? 'default' : 'outline'}
+                                                className="h-7 text-[11px]"
+                                                onClick={() =>
+                                                    router.patch(
+                                                        `/quotations/${quotation.id}/work-orders/${wo.id}`,
+                                                        { status: st },
+                                                        { preserveScroll: true, onSuccess: () => toast.success(`OT ${wo.order_number} actualizada`) },
+                                                    )
+                                                }
+                                            >
+                                                {st === 'PENDING' ? 'Pendiente' : st === 'IN_PROGRESS' ? 'En Proceso' : 'Completada'}
+                                            </Button>
+                                        ))}
+                                    </div>
+                                </div>
+                            ))}
+                        </CardContent>
+                    </Card>
+                )}
             </div>
 
             {/* Document Preview Modal - Impresión dentro del sistema */}

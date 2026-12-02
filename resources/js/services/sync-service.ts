@@ -175,6 +175,7 @@ export async function warmupOfflinePages(explicitVersion?: string | null): Promi
         '/purchases/create',
         '/quotations',
         '/quotations/create',
+        '/services',
         '/receivables',
         '/customer-returns',
         '/customer-returns/create',
@@ -316,6 +317,7 @@ export async function downloadCatalog(branchId?: number): Promise<CatalogDownloa
             db.recentPurchases,
             db.recentQuotations,
             db.recentTransfers,
+            db.serviceCatalogs,
             db.offlineSales,
             db.offlinePurchases,
         ],
@@ -432,6 +434,11 @@ export async function downloadCatalog(branchId?: number): Promise<CatalogDownloa
             if (data.recent_transfers && Array.isArray(data.recent_transfers)) {
                 await db.recentTransfers.clear();
                 await db.recentTransfers.bulkPut(data.recent_transfers);
+            }
+
+            if (data.service_catalogs && Array.isArray(data.service_catalogs)) {
+                await db.serviceCatalogs.clear();
+                await db.serviceCatalogs.bulkPut(data.service_catalogs);
             }
         }
     );

@@ -14,6 +14,7 @@ use App\Models\Purchase;
 use App\Models\Quotation;
 use App\Models\Receivable;
 use App\Models\Sale;
+use App\Models\ServiceCatalog;
 use App\Models\Supplier;
 use App\Models\Transfer;
 use App\Models\Unit;
@@ -276,6 +277,17 @@ class SyncController extends Controller
                 'status' => $t->status,
             ]);
 
+        $serviceCatalogs = ServiceCatalog::where('company_id', $companyId)
+            ->where('is_active', true)
+            ->orderBy('code')
+            ->get([
+                'id', 'uuid', 'code', 'category', 'name', 'description',
+                'default_unit', 'reference_price', 'estimated_unit_cost',
+                'accounting_account_code', 'subject_to_detraction', 'detraction_rate',
+                'default_cost_breakdown', 'default_activities',
+                'default_specifications', 'default_deliverables', 'default_conditions',
+            ]);
+
         $branch = $branchId ? Branch::find($branchId) : null;
 
         return response()->json([
@@ -288,6 +300,7 @@ class SyncController extends Controller
             'branches' => $branches,
             'company' => $company,
             'payment_methods' => $paymentMethods,
+            'service_catalogs' => $serviceCatalogs,
             'receivables' => $receivables,
             'recent_sales' => $recentSales,
             'recent_purchases' => $recentPurchases,

@@ -28,6 +28,7 @@ use App\Http\Controllers\ReportController;
 use App\Http\Controllers\RoleController;
 use App\Http\Controllers\SaleController;
 use App\Http\Controllers\SalePrintController;
+use App\Http\Controllers\ServiceCatalogController;
 use App\Http\Controllers\Settings\CompanySettingsController;
 use App\Http\Controllers\SupplierController;
 use App\Http\Controllers\TransferController;
@@ -158,8 +159,14 @@ Route::middleware(['auth'])->group(function () {
     Route::middleware(['role_or_permission:Super Admin|view_sales|view_quotations'])->group(function () {
         Route::get('quotations/{quotation}/print/a4', [QuotationController::class, 'printA4'])->name('quotations.print.a4');
         Route::patch('quotations/{quotation}/status', [QuotationController::class, 'updateStatus'])->name('quotations.update-status');
+        Route::post('quotations/{quotation}/revision', [QuotationController::class, 'createRevision'])->name('quotations.revision');
+        Route::patch('quotations/{quotation}/work-orders/{workOrder}', [QuotationController::class, 'updateWorkOrder'])->name('quotations.work-orders.update');
         Route::get('quotations/{quotation}/convert-to-sale', [QuotationController::class, 'convertToSale'])->name('quotations.convert-to-sale');
         Route::resource('quotations', QuotationController::class)->except(['destroy']);
+
+        // Catálogo Maestro de Servicios
+        Route::get('api/services/search', [ServiceCatalogController::class, 'search'])->name('api.services.search');
+        Route::resource('services', ServiceCatalogController::class)->except(['create', 'show', 'edit']);
     });
 
     Route::middleware(['role_or_permission:Super Admin|view_sales'])->group(function () {

@@ -1,38 +1,42 @@
-import { Head, Link, useForm, router } from '@inertiajs/react';
-import { getLastConnectivityStatus, searchLocalProducts } from '@/services/sync-service';
-import { 
-    Calculator, 
-    ArrowLeft, 
-    Plus, 
-    Trash2, 
-    Search, 
-    Calendar, 
-    Building2, 
-    User, 
-    Clock, 
-    AlertTriangle, 
-    Check, 
-    HelpCircle,
-    UserPlus,
+import { Head, Link, useForm } from '@inertiajs/react';
+import {
+    AlertTriangle,
+    ArrowLeft,
+    Box,
+    Calculator,
+    Check,
+    ChevronDown,
+    ChevronUp,
+    Layers,
+    Loader2,
+    PackagePlus,
+    Plus,
     Save,
-    X,
+    Search,
+    ShieldAlert,
     Sparkles,
-    Tag,
-    Hash,
-    Layers
+    Trash2,
+    TrendingUp,
+    UserPlus,
+    Wrench,
 } from 'lucide-react';
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import QuickCustomerDialog from '@/components/quick-customer-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import QuickCustomerDialog from '@/components/quick-customer-dialog';
+import AppLayout from '@/layouts/app-layout';
+import { getLastConnectivityStatus, searchLocalProducts } from '@/services/sync-service';
 
-type Customer = {
+type ItemType = 'PRODUCT' | 'SUPPLY' | 'SERVICE' | 'CUSTOM';
+
+interface Customer {
     id: number;
     legal_name: string;
     document_type: string;
@@ -40,60 +44,173 @@ type Customer = {
     phone?: string | null;
     email?: string | null;
     address?: string | null;
-};
+}
 
-type Branch = {
+interface Branch {
     id: number;
     name: string;
-};
+}
 
-type ProductSearchItem = {
+interface ServiceCatalogTemplate {
+    id: number;
+    code: string;
+    category: string | null;
+    name: string;
+    description: string | null;
+    default_unit: string;
+    reference_price: number;
+    estimated_unit_cost: number;
+    accounting_account_code: string;
+    subject_to_detraction: boolean;
+    detraction_rate: number;
+    default_cost_breakdown?: { labor?: number; transport?: number; consumables?: number; others?: number } | null;
+    default_activities?: Array<{ order: number; text: string; notes?: string | null }> | null;
+    default_specifications?: Array<{ key: string; value: string }> | null;
+    default_deliverables?: string[] | null;
+    default_conditions?: string | null;
+}
+
+interface ProductSearchItem {
     id: number;
     name: string;
     primary_reference?: string | null;
     internal_code?: string | null;
-    sku?: string | null;
     unit_price?: number;
     suggested_price?: number;
+    cost_price?: number;
     current_stock?: number;
     available_quantity?: number;
     unit?: { code: string; name?: string };
     brand?: { name: string } | null;
-};
+}
 
-type QuotationLineState = {
-    product_id: number;
-    product_reference: string;
-    product_name: string;
+interface QuotationLineState {
+    local_key: string;
+    item_type: ItemType;
+    product_id: number | null;
+    service_catalog_id: number | null;
+    save_to_catalog: boolean;
+    service_category: string;
+    reference: string;
+    title: string;
+    description: string;
     unit_code: string;
     current_stock: number;
     quantity: number | string;
     unit_price: number | string;
+    unit_cost_base: number | string;
     discount_amount: number | string;
+    accounting_account_code: string;
+    subject_to_detraction: boolean;
+    detraction_rate: number;
     delivery_time_line: string;
     notes: string;
-};
+    particular_conditions: string;
+    cost_breakdown: { labor: number; transport: number; consumables: number; others: number };
+    technical_activities: Array<{ order: number; text: string; notes?: string | null }>;
+    technical_specifications: Array<{ key: string; value: string }>;
+    technical_deliverables: string[];
+    supply_components: Array<{ product_id?: number | null; text: string; qty: number; unit: string }>;
+    expanded?: boolean;
+}
 
-type Props = {
+interface Props {
+    quotation?: any;
     branches: Branch[];
     default_branch_id?: number;
     tentative_number: string;
     exchange_rate: number;
     customers: Customer[];
-};
+    service_catalogs?: ServiceCatalogTemplate[];
+}
 
-export default function QuotationsCreate({ branches, default_branch_id, tentative_number, exchange_rate, customers }: Props) {
+const SPOT_THRESHOLD_PEN = 700;
+
+export default function QuotationsCreate({
+    quotation,
+    branches,
+    default_branch_id,
+    tentative_number,
+    exchange_rate,
+    customers,
+    service_catalogs = [],
+}: Props) {
+    const isEdit = Boolean(quotation?.id);
+
     const [customerList, setCustomerList] = useState<Customer[]>(customers || []);
     const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
-    
-    // Búsqueda de productos
+
+    // Buscador de productos
     const [searchQuery, setSearchQuery] = useState('');
     const [searchResults, setSearchResults] = useState<ProductSearchItem[]>([]);
     const [isSearching, setIsSearching] = useState(false);
     const [isSearchOpen, setIsSearchOpen] = useState(false);
     const searchContainerRef = useRef<HTMLDivElement>(null);
 
-    // Cerrar sugerencias al hacer click afuera
+    // Selector rápido de catálogo de servicios
+    const [selectedCatalogId, setSelectedCatalogId] = useState<string>('');
+
+    const initialLines: QuotationLineState[] = useMemo(() => {
+        if (!quotation?.lines || !Array.isArray(quotation.lines)) return [];
+        return quotation.lines.map((l: any, idx: number) => ({
+            local_key: `existing-${l.id || idx}`,
+            item_type: (l.item_type || 'PRODUCT') as ItemType,
+            product_id: l.product_id ?? null,
+            service_catalog_id: l.service_catalog_id ?? null,
+            save_to_catalog: false,
+            service_category: 'General',
+            reference: l.product_reference_snapshot || '-',
+            title: l.product_name_snapshot || '',
+            description: l.description || '',
+            unit_code: l.unit_code_snapshot || 'NIU',
+            current_stock: Number(l.current_stock_snapshot ?? 0),
+            quantity: Number(l.quantity ?? 1),
+            unit_price: Number(l.unit_price ?? 0),
+            unit_cost_base: Number(l.unit_cost_base ?? 0),
+            discount_amount: Number(l.discount_amount ?? 0),
+            accounting_account_code: l.accounting_account_code || (l.item_type === 'SERVICE' || l.item_type === 'CUSTOM' ? '70411' : '70111'),
+            subject_to_detraction: l.item_type === 'SERVICE' || l.item_type === 'CUSTOM',
+            detraction_rate: Number(quotation.detraction_rate ?? 12),
+            delivery_time_line: l.delivery_time_line || '',
+            notes: l.notes || '',
+            particular_conditions: l.particular_conditions || '',
+            cost_breakdown: {
+                labor: Number(l.cost_breakdown?.labor ?? 0),
+                transport: Number(l.cost_breakdown?.transport ?? 0),
+                consumables: Number(l.cost_breakdown?.consumables ?? 0),
+                others: Number(l.cost_breakdown?.others ?? 0),
+            },
+            technical_activities: Array.isArray(l.technical_activities) ? l.technical_activities : [],
+            technical_specifications: Array.isArray(l.technical_specifications) ? l.technical_specifications : [],
+            technical_deliverables: Array.isArray(l.technical_deliverables) ? l.technical_deliverables : [],
+            supply_components: Array.isArray(l.supply_components) ? l.supply_components : [],
+            expanded: l.item_type !== 'PRODUCT',
+        }));
+    }, [quotation]);
+
+    const { data, setData, post, put, processing, errors } = useForm({
+        branch_id: String(quotation?.branch_id ?? default_branch_id ?? branches[0]?.id ?? ''),
+        customer_id: String(quotation?.customer_id ?? ''),
+        operation_date: quotation?.operation_date
+            ? String(quotation.operation_date).slice(0, 10)
+            : new Date().toISOString().slice(0, 10),
+        validity_days: quotation?.validity_days ?? 15,
+        currency_code: quotation?.currency_code ?? 'PEN',
+        exchange_rate: quotation?.exchange_rate ?? exchange_rate ?? 3.8,
+        tax_mode: quotation?.tax_mode ?? 'INCLUDED',
+        group_by_item_type: quotation?.group_by_item_type ?? true,
+        subject_to_detraction: quotation?.subject_to_detraction ?? null as boolean | null,
+        detraction_rate: quotation?.detraction_rate ?? 12,
+        payment_terms: quotation?.payment_terms ?? 'Contado',
+        delivery_time: quotation?.delivery_time ?? 'Entrega inmediata',
+        warranty: quotation?.warranty ?? '',
+        exclusions: quotation?.exclusions ?? '',
+        notes: quotation?.notes ?? '',
+        lines: initialLines,
+    });
+
+    const currencySymbol = data.currency_code === 'USD' ? '$' : 'S/';
+
     useEffect(() => {
         function handleClickOutside(event: MouseEvent) {
             if (searchContainerRef.current && !searchContainerRef.current.contains(event.target as Node)) {
@@ -104,723 +221,1200 @@ export default function QuotationsCreate({ branches, default_branch_id, tentativ
         return () => document.removeEventListener('mousedown', handleClickOutside);
     }, []);
 
-    // Función para resaltar coincidencias
-    const highlightMatch = (text?: string | null, query?: string) => {
-        if (!text) return null;
-        if (!query || !query.trim()) return text;
-
-        const terms = query.trim().split(/\s+/).filter(Boolean);
-        if (terms.length === 0) return text;
-
-        const escaped = terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-        const regex = new RegExp(`(${escaped})`, 'gi');
-        const parts = text.split(regex);
-
-        return parts.map((part, i) => 
-            regex.test(part) ? (
-                <mark key={i} className="bg-primary/20 text-primary font-semibold rounded-xs px-0.5">
-                    {part}
-                </mark>
-            ) : (
-                part
-            )
-        );
-    };
-
-    const todayStr = new Date().toISOString().split('T')[0];
-
-    const { data, setData, post, processing, errors } = useForm({
-        branch_id: default_branch_id ? String(default_branch_id) : (branches[0]?.id ? String(branches[0].id) : ''),
-        customer_id: '',
-        operation_date: todayStr,
-        validity_days: 15 as number | string,
-        currency_code: 'PEN',
-        exchange_rate: exchange_rate || 3.80,
-        tax_mode: 'INCLUDED',
-        payment_terms: 'Contado',
-        delivery_time: 'Entrega inmediata',
-        notes: '',
-        lines: [] as QuotationLineState[],
-    });
-
-    // Búsqueda reactiva de repuestos en backend
+    // Búsqueda de productos (online + fallback offline Dexie)
     useEffect(() => {
-        if (!searchQuery.trim() || searchQuery.length < 2) {
+        const q = searchQuery.trim();
+        if (q.length < 2) {
             setSearchResults([]);
-            setIsSearchOpen(false);
             return;
         }
-
-        const delayDebounce = setTimeout(async () => {
+        const timer = setTimeout(async () => {
             setIsSearching(true);
-
-            const loadLocal = async () => {
-                const localItems = await searchLocalProducts(searchQuery, data.branch_id ? Number(data.branch_id) : undefined);
+            try {
+                if (getLastConnectivityStatus() && navigator.onLine) {
+                    const res = await fetch(`/api/products/search?q=${encodeURIComponent(q)}&branch_id=${data.branch_id}`, {
+                        headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                    });
+                    if (res.ok) {
+                        const json = await res.json();
+                        setSearchResults(Array.isArray(json) ? json : json.data || []);
+                        setIsSearchOpen(true);
+                        return;
+                    }
+                }
+                const local = await searchLocalProducts(q);
                 setSearchResults(
-                    localItems.map((p: any) => ({
+                    local.map((p) => ({
                         id: p.id,
                         name: p.name,
                         primary_reference: p.primary_reference,
                         internal_code: p.barcode,
-                        suggested_price: p.sale_price,
                         unit_price: p.sale_price,
+                        cost_price: p.cost_price,
                         current_stock: p.local_stock,
-                        available_quantity: p.local_stock,
-                        unit: { code: p.unit_code || 'NIU' },
+                        unit: { code: p.unit_code },
                         brand: p.brand_name ? { name: p.brand_name } : null,
-                    }))
+                    })),
                 );
                 setIsSearchOpen(true);
-            };
-
-            if (!navigator.onLine || !getLastConnectivityStatus()) {
-                try {
-                    await loadLocal();
-                } finally {
-                    setIsSearching(false);
-                }
-                return;
-            }
-
-            try {
-                const url = data.branch_id 
-                    ? `/products/search?q=${encodeURIComponent(searchQuery)}&branch_id=${data.branch_id}`
-                    : `/products/search?q=${encodeURIComponent(searchQuery)}`;
-                const res = await fetch(url);
-                if (res.ok) {
-                    const result = await res.json();
-                    const items = Array.isArray(result) ? result : (result.data || []);
-                    setSearchResults(items);
-                    setIsSearchOpen(true);
-                } else {
-                    await loadLocal();
-                }
             } catch {
-                await loadLocal().catch(() => {});
+                const local = await searchLocalProducts(q);
+                setSearchResults(
+                    local.map((p) => ({
+                        id: p.id,
+                        name: p.name,
+                        primary_reference: p.primary_reference,
+                        internal_code: p.barcode,
+                        unit_price: p.sale_price,
+                        cost_price: p.cost_price,
+                        current_stock: p.local_stock,
+                        unit: { code: p.unit_code },
+                    })),
+                );
+                setIsSearchOpen(true);
             } finally {
                 setIsSearching(false);
             }
-        }, 200);
-
-        return () => clearTimeout(delayDebounce);
+        }, 250);
+        return () => clearTimeout(timer);
     }, [searchQuery, data.branch_id]);
 
-    const handleAddProduct = (prod: ProductSearchItem) => {
-        const existingIdx = data.lines.findIndex((l) => l.product_id === prod.id);
-        const stock = prod.current_stock ?? prod.available_quantity ?? 0;
-        const isSpecial = stock <= 0;
-
-        if (existingIdx >= 0) {
-            const updatedLines = [...data.lines];
-            updatedLines[existingIdx].quantity = (Number(updatedLines[existingIdx].quantity) || 0) + 1;
-            setData('lines', updatedLines);
-            toast.info(`Cantidad actualizada para ${prod.name}`);
-        } else {
-            const newLine: QuotationLineState = {
-                product_id: prod.id,
-                product_reference: prod.primary_reference || prod.internal_code || prod.sku || 'N/A',
-                product_name: prod.name,
-                unit_code: prod.unit?.code || 'NIU',
-                current_stock: stock,
-                quantity: 1,
-                unit_price: Number(prod.unit_price || prod.suggested_price || 0),
-                discount_amount: 0,
-                delivery_time_line: isSpecial ? '3 a 5 días hábiles' : 'Inmediata',
-                notes: '',
-            };
-            setData('lines', [...data.lines, newLine]);
-            if (isSpecial) {
-                toast.warning(`Repuesto agregado bajo pedido (Stock actual: 0)`);
-            } else {
-                toast.success(`Repuesto agregado a la cotización`);
-            }
-        }
+    const addProductLine = (prod: ProductSearchItem) => {
+        const stock = Number(prod.available_quantity ?? prod.current_stock ?? 0);
+        const price = Number(prod.unit_price ?? prod.suggested_price ?? 0);
+        const newLine: QuotationLineState = {
+            local_key: `prod-${Date.now()}-${Math.random()}`,
+            item_type: 'PRODUCT',
+            product_id: prod.id,
+            service_catalog_id: null,
+            save_to_catalog: false,
+            service_category: '',
+            reference: prod.primary_reference || prod.internal_code || '-',
+            title: prod.name,
+            description: '',
+            unit_code: prod.unit?.code || 'NIU',
+            current_stock: stock,
+            quantity: 1,
+            unit_price: price,
+            unit_cost_base: Number(prod.cost_price ?? 0),
+            discount_amount: 0,
+            accounting_account_code: '70111',
+            subject_to_detraction: false,
+            detraction_rate: 0,
+            delivery_time_line: stock <= 0 ? '3 a 5 días hábiles' : 'Inmediata',
+            notes: '',
+            particular_conditions: '',
+            cost_breakdown: { labor: 0, transport: 0, consumables: 0, others: 0 },
+            technical_activities: [],
+            technical_specifications: [],
+            technical_deliverables: [],
+            supply_components: [],
+            expanded: false,
+        };
+        setData('lines', [...data.lines, newLine]);
         setSearchQuery('');
-        setSearchResults([]);
         setIsSearchOpen(false);
     };
 
-    const handleRemoveLine = (index: number) => {
-        const updated = [...data.lines];
-        updated.splice(index, 1);
-        setData('lines', updated);
+    const addGroupedSupplyLine = () => {
+        const newLine: QuotationLineState = {
+            local_key: `sup-${Date.now()}`,
+            item_type: 'SUPPLY',
+            product_id: null,
+            service_catalog_id: null,
+            save_to_catalog: false,
+            service_category: '',
+            reference: 'SUM',
+            title: 'Suministro de materiales para instalación',
+            description: '',
+            unit_code: 'Global',
+            current_stock: 0,
+            quantity: 1,
+            unit_price: 0,
+            unit_cost_base: 0,
+            discount_amount: 0,
+            accounting_account_code: '70111',
+            subject_to_detraction: false,
+            detraction_rate: 0,
+            delivery_time_line: 'Inmediata',
+            notes: '',
+            particular_conditions: '',
+            cost_breakdown: { labor: 0, transport: 0, consumables: 0, others: 0 },
+            technical_activities: [],
+            technical_specifications: [],
+            technical_deliverables: [],
+            supply_components: [{ product_id: null, text: '', qty: 1, unit: 'UND' }],
+            expanded: true,
+        };
+        setData('lines', [...data.lines, newLine]);
     };
 
-    const handleUpdateLine = (index: number, field: keyof QuotationLineState, val: any) => {
-        const updated = [...data.lines];
-        updated[index] = { ...updated[index], [field]: val };
-        setData('lines', updated);
+    const addServiceFromCatalog = (catalogId: string) => {
+        const tpl = service_catalogs.find((s) => String(s.id) === catalogId);
+        if (!tpl) return;
+        const newLine: QuotationLineState = {
+            local_key: `srv-${Date.now()}`,
+            item_type: 'SERVICE',
+            product_id: null,
+            service_catalog_id: tpl.id,
+            save_to_catalog: false,
+            service_category: tpl.category || 'General',
+            reference: tpl.code,
+            title: tpl.name,
+            description: tpl.description || '',
+            unit_code: tpl.default_unit || 'Servicio',
+            current_stock: 0,
+            quantity: 1,
+            unit_price: Number(tpl.reference_price ?? 0),
+            unit_cost_base: Number(tpl.estimated_unit_cost ?? 0),
+            discount_amount: 0,
+            accounting_account_code: tpl.accounting_account_code || '70411',
+            subject_to_detraction: Boolean(tpl.subject_to_detraction),
+            detraction_rate: Number(tpl.detraction_rate ?? 12),
+            delivery_time_line: '',
+            notes: '',
+            particular_conditions: tpl.default_conditions || '',
+            cost_breakdown: {
+                labor: Number(tpl.default_cost_breakdown?.labor ?? 0),
+                transport: Number(tpl.default_cost_breakdown?.transport ?? 0),
+                consumables: Number(tpl.default_cost_breakdown?.consumables ?? 0),
+                others: Number(tpl.default_cost_breakdown?.others ?? 0),
+            },
+            technical_activities: Array.isArray(tpl.default_activities) ? tpl.default_activities.map((a, i) => ({ ...a, order: i + 1 })) : [],
+            technical_specifications: Array.isArray(tpl.default_specifications) ? tpl.default_specifications.map((s) => ({ ...s })) : [],
+            technical_deliverables: Array.isArray(tpl.default_deliverables) ? [...tpl.default_deliverables] : [],
+            supply_components: [],
+            expanded: true,
+        };
+        setData('lines', [...data.lines, newLine]);
+        setSelectedCatalogId('');
+        toast.success(`Plantilla "${tpl.name}" clonada en la cotización`);
     };
 
-    // Cálculos de totales
-    const totals = useMemo(() => {
-        let subtotal = 0;
+    const addCustomServiceLine = () => {
+        const newLine: QuotationLineState = {
+            local_key: `cust-${Date.now()}`,
+            item_type: 'CUSTOM',
+            product_id: null,
+            service_catalog_id: null,
+            save_to_catalog: false,
+            service_category: 'Instalación',
+            reference: 'CUSTOM',
+            title: '',
+            description: '',
+            unit_code: 'Servicio',
+            current_stock: 0,
+            quantity: 1,
+            unit_price: 0,
+            unit_cost_base: 0,
+            discount_amount: 0,
+            accounting_account_code: '70411',
+            subject_to_detraction: true,
+            detraction_rate: 12,
+            delivery_time_line: '',
+            notes: '',
+            particular_conditions: '',
+            cost_breakdown: { labor: 0, transport: 0, consumables: 0, others: 0 },
+            technical_activities: [{ order: 1, text: '' }],
+            technical_specifications: [],
+            technical_deliverables: [],
+            supply_components: [],
+            expanded: true,
+        };
+        setData('lines', [...data.lines, newLine]);
+    };
+
+    const updateLine = (idx: number, patch: Partial<QuotationLineState>) => {
+        const next = [...data.lines];
+        next[idx] = { ...next[idx], ...patch };
+        setData('lines', next);
+    };
+
+    const removeLine = (idx: number) => {
+        setData(
+            'lines',
+            data.lines.filter((_, i) => i !== idx),
+        );
+    };
+
+    // Cálculos financieros + SPOT + Rentabilidad real sin IGV
+    const summary = useMemo(() => {
+        let suppliesSub = 0;
+        let servicesSub = 0;
         let discountTotal = 0;
+        let taxTotal = 0;
         let grandTotal = 0;
+        let costTotal = 0;
+        let hasDetractionService = false;
+        let maxRate = 12;
 
-        data.lines.forEach((l) => {
-            const lineSub = Number(l.quantity) * Number(l.unit_price);
-            const lineDisc = Number(l.discount_amount || 0);
-            const lineTot = Math.max(0, lineSub - lineDisc);
+        for (const l of data.lines) {
+            const qty = Number(l.quantity) || 0;
+            const price = Number(l.unit_price) || 0;
+            const disc = Number(l.discount_amount) || 0;
+            const unitCost = Number(l.unit_cost_base) || 0;
 
-            subtotal += lineSub;
-            discountTotal += lineDisc;
-            grandTotal += lineTot;
-        });
+            const gross = Number((qty * price).toFixed(2));
+            let lineTotal = Math.max(0, gross - disc);
+            let base = lineTotal;
+            let tax = 0;
 
-        let tax = 0;
-        let taxableBase = grandTotal;
+            if (data.tax_mode === 'INCLUDED') {
+                base = Number((lineTotal / 1.18).toFixed(2));
+                tax = Number((lineTotal - base).toFixed(2));
+            } else if (data.tax_mode === 'PLUS_TAX') {
+                base = lineTotal;
+                tax = Number((lineTotal * 0.18).toFixed(2));
+                lineTotal = Number((lineTotal + tax).toFixed(2));
+            }
 
-        if (data.tax_mode === 'INCLUDED') {
-            taxableBase = Math.round((grandTotal / 1.18) * 100) / 100;
-            tax = Math.round((grandTotal - taxableBase) * 100) / 100;
-        } else if (data.tax_mode === 'PLUS_TAX') {
-            tax = Math.round(grandTotal * 0.18 * 100) / 100;
-            grandTotal += tax;
-            taxableBase = grandTotal - tax;
-        } else {
-            tax = 0;
-            taxableBase = grandTotal;
+            if (l.item_type === 'SERVICE' || l.item_type === 'CUSTOM') {
+                servicesSub += base;
+                if (l.subject_to_detraction) {
+                    hasDetractionService = true;
+                    maxRate = Math.max(maxRate, Number(l.detraction_rate || 12));
+                }
+            } else {
+                suppliesSub += base;
+            }
+
+            discountTotal += disc;
+            taxTotal += tax;
+            grandTotal += lineTotal;
+            costTotal += Number((qty * unitCost).toFixed(2));
         }
 
+        const subtotalBase = Number((suppliesSub + servicesSub).toFixed(2));
+        const totalRounded = Number(grandTotal.toFixed(2));
+        const rateFx = data.currency_code === 'USD' ? Number(data.exchange_rate) || 1 : 1;
+        const equivalentPen = Number((totalRounded * rateFx).toFixed(2));
+
+        const autoSpot = hasDetractionService && equivalentPen > SPOT_THRESHOLD_PEN;
+        const spotActive = data.subject_to_detraction !== null ? Boolean(data.subject_to_detraction) : autoSpot;
+        const spotRate = Number(data.detraction_rate || maxRate || 12);
+        const spotAmount = spotActive ? Number(((totalRounded * spotRate) / 100).toFixed(2)) : 0;
+
+        // Margen real SIEMPRE sobre Base Imponible (sin IGV)
+        const grossMargin = Number((subtotalBase - costTotal).toFixed(2));
+        const marginPercent = subtotalBase > 0 ? Number(((grossMargin / subtotalBase) * 100).toFixed(1)) : 0;
+
         return {
-            subtotal: taxableBase,
-            discount: discountTotal,
-            tax,
-            total: grandTotal,
+            suppliesSub: Number(suppliesSub.toFixed(2)),
+            servicesSub: Number(servicesSub.toFixed(2)),
+            subtotalBase,
+            discountTotal: Number(discountTotal.toFixed(2)),
+            taxTotal: Number(taxTotal.toFixed(2)),
+            grandTotal: totalRounded,
+            equivalentPen,
+            costTotal: Number(costTotal.toFixed(2)),
+            grossMargin,
+            marginPercent,
+            autoSpot,
+            spotActive,
+            spotRate,
+            spotAmount,
         };
-    }, [data.lines, data.tax_mode]);
+    }, [data.lines, data.tax_mode, data.currency_code, data.exchange_rate, data.subject_to_detraction, data.detraction_rate]);
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         if (!data.customer_id) {
-            toast.warning('Debe seleccionar o registrar un cliente.');
+            toast.error('Selecciona un cliente para emitir la cotización');
             return;
         }
         if (data.lines.length === 0) {
-            toast.warning('Debe agregar al menos un repuesto para cotizar.');
+            toast.error('Agrega al menos un producto, suministro o servicio');
             return;
         }
-        post('/quotations');
+        const invalidTitle = data.lines.find((l) => !l.title.trim());
+        if (invalidTitle) {
+            toast.error('Todas las líneas deben tener un nombre o descripción comercial');
+            return;
+        }
+
+        if (isEdit) {
+            put(`/quotations/${quotation.id}`, {
+                onError: () => toast.error('Error al actualizar la cotización. Revisa los campos.'),
+            });
+        } else {
+            post('/quotations', {
+                onError: () => toast.error('Error al guardar la cotización. Revisa los campos.'),
+            });
+        }
     };
 
-    const selectedCustomer = customerList.find((c) => String(c.id) === String(data.customer_id));
+    const itemTypeBadge = (type: ItemType) => {
+        if (type === 'PRODUCT') return <Badge variant="secondary" className="text-[10px]">Producto · 701</Badge>;
+        if (type === 'SUPPLY') return <Badge className="text-[10px] bg-indigo-600 text-white">Suministro · 701</Badge>;
+        if (type === 'SERVICE') return <Badge className="text-[10px] bg-sky-600 text-white">Servicio · 704</Badge>;
+        return <Badge className="text-[10px] bg-purple-600 text-white">Al Vuelo · 704</Badge>;
+    };
 
     return (
         <>
-            <Head title="Nueva Cotización" />
+            <Head title={isEdit ? `Editar ${quotation.quotation_number}` : 'Nueva Cotización Híbrida'} />
 
-            <div className="flex h-full flex-1 flex-col gap-6 p-4 lg:p-8 max-w-7xl mx-auto w-full">
-                {/* Cabecera de Página */}
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+            <form onSubmit={handleSubmit} className="flex flex-1 flex-col gap-5 p-4 lg:p-6 max-w-7xl mx-auto w-full">
+                {/* Encabezado */}
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b pb-4">
                     <div className="flex items-center gap-3">
-                        <Button variant="ghost" size="icon" asChild>
-                            <Link href="/quotations">
+                        <Button type="button" variant="ghost" size="icon" asChild>
+                            <Link href={isEdit ? `/quotations/${quotation.id}` : '/quotations'}>
                                 <ArrowLeft className="h-5 w-5" />
                             </Link>
                         </Button>
                         <div>
-                            <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
-                                <Calculator className="h-6 w-6 text-primary" />
-                                Nueva Cotización de Repuestos
-                            </h1>
+                            <div className="flex items-center gap-2">
+                                <h1 className="text-xl font-bold flex items-center gap-2">
+                                    <Calculator className="h-5 w-5 text-primary" />
+                                    {isEdit ? `Editar Cotización ${quotation.quotation_number}` : 'Nueva Cotización Híbrida'}
+                                </h1>
+                                <Badge variant="outline" className="font-mono text-xs">
+                                    {tentative_number}
+                                </Badge>
+                            </div>
                             <p className="text-xs text-muted-foreground mt-0.5">
-                                Correlativo tentativo: <strong className="font-mono text-foreground">{tentative_number}</strong>
+                                Combina productos de almacén, suministros agrupados y servicios técnicos con actividades, entregables y control SPOT.
                             </p>
                         </div>
                     </div>
 
                     <div className="flex items-center gap-2">
-                        <Button variant="outline" asChild size="sm">
-                            <Link href="/quotations">Cancelar</Link>
+                        <Button type="button" variant="outline" asChild>
+                            <Link href={isEdit ? `/quotations/${quotation.id}` : '/quotations'}>Cancelar</Link>
                         </Button>
-                        <Button onClick={handleSubmit} disabled={processing} size="sm" className="font-semibold gap-1.5 shadow-xs">
-                            <Save className="h-4 w-4" />
-                            {processing ? 'Guardando...' : 'Emitir Cotización'}
+                        <Button type="submit" disabled={processing} className="gap-2 font-semibold">
+                            {processing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                            {isEdit ? 'Guardar Cambios' : 'Emitir Cotización'}
                         </Button>
                     </div>
                 </div>
 
-                <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                    {/* Columna Izquierda: Datos del Cliente y Condiciones */}
-                    <div className="lg:col-span-1 space-y-6">
-                        <Card className="border border-border/60 shadow-xs">
-                            <CardHeader className="pb-3">
-                                <CardTitle className="text-sm font-semibold flex items-center justify-between">
-                                    <span className="flex items-center gap-1.5">
-                                        <User className="h-4 w-4 text-primary" /> Datos del Cliente
-                                    </span>
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        className="h-8 px-3 py-1.5 text-xs font-semibold gap-1.5 text-primary border-primary/40 hover:bg-primary/10 transition-colors shadow-2xs"
-                                        onClick={() => setIsCustomerModalOpen(true)}
-                                    >
-                                        <UserPlus className="h-3.5 w-3.5" /> Nuevo Cliente
-                                    </Button>
-                                </CardTitle>
-                            </CardHeader>
-                            <CardContent className="space-y-4 text-sm">
-                                <div className="space-y-1.5">
-                                    <Label className="text-xs">Seleccionar Cliente <span className="text-red-500">*</span></Label>
-                                    <Select value={data.customer_id} onValueChange={(val) => setData('customer_id', val)}>
-                                        <SelectTrigger className="h-9">
-                                            <SelectValue placeholder="Buscar cliente registrado..." />
-                                        </SelectTrigger>
-                                        <SelectContent className="max-h-60">
-                                            {customerList.map((c) => (
-                                                <SelectItem key={c.id} value={String(c.id)}>
-                                                    {c.legal_name} ({c.document_number})
-                                                </SelectItem>
-                                            ))}
-                                        </SelectContent>
-                                    </Select>
-                                    {errors.customer_id && <p className="text-xs text-rose-500">{errors.customer_id}</p>}
-                                </div>
+                {/* Bloque 1: Datos Generales */}
+                <Card>
+                    <CardHeader className="pb-3">
+                        <CardTitle className="text-sm font-semibold">1. Información General y Tributaria</CardTitle>
+                    </CardHeader>
+                    <CardContent className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                        <div className="space-y-1">
+                            <Label className="text-xs">Sucursal *</Label>
+                            <Select value={data.branch_id} onValueChange={(v) => setData('branch_id', v)}>
+                                <SelectTrigger className="h-9 text-xs">
+                                    <SelectValue placeholder="Sucursal..." />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {branches.map((b) => (
+                                        <SelectItem key={b.id} value={String(b.id)}>
+                                            {b.name}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        </div>
 
-                                {selectedCustomer && (
-                                    <div className="rounded-md bg-muted/50 p-3 text-xs space-y-1 border border-border/50">
-                                        <p><strong>Razón Social:</strong> {selectedCustomer.legal_name}</p>
-                                        <p><strong>{selectedCustomer.document_type}:</strong> {selectedCustomer.document_number}</p>
-                                        {selectedCustomer.phone && <p><strong>Teléfono:</strong> {selectedCustomer.phone}</p>}
-                                        {selectedCustomer.email && <p><strong>Email:</strong> {selectedCustomer.email}</p>}
+                        <div className="space-y-1 lg:col-span-2">
+                            <div className="flex items-center justify-between">
+                                <Label className="text-xs">Cliente *</Label>
+                                <button
+                                    type="button"
+                                    onClick={() => setIsCustomerModalOpen(true)}
+                                    className="text-[11px] text-primary hover:underline flex items-center gap-1"
+                                >
+                                    <UserPlus className="h-3 w-3" /> Nuevo
+                                </button>
+                            </div>
+                            <Select value={data.customer_id} onValueChange={(v) => setData('customer_id', v)}>
+                                <SelectTrigger className="h-9 text-xs">
+                                    <SelectValue placeholder="Seleccionar cliente..." />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {customerList.map((c) => (
+                                        <SelectItem key={c.id} value={String(c.id)}>
+                                            {c.document_number} — {c.legal_name}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                            {errors.customer_id && <p className="text-xs text-red-500">{errors.customer_id}</p>}
+                        </div>
+
+                        <div className="space-y-1">
+                            <Label className="text-xs">Fecha Emisión *</Label>
+                            <Input
+                                type="date"
+                                className="h-9 text-xs"
+                                value={data.operation_date}
+                                onChange={(e) => setData('operation_date', e.target.value)}
+                            />
+                        </div>
+
+                        <div className="space-y-1">
+                            <Label className="text-xs">Vigencia (días)</Label>
+                            <Input
+                                type="number"
+                                min={1}
+                                max={180}
+                                className="h-9 text-xs"
+                                value={data.validity_days}
+                                onChange={(e) => setData('validity_days', Number(e.target.value))}
+                            />
+                        </div>
+
+                        <div className="space-y-1">
+                            <Label className="text-xs">Régimen IGV</Label>
+                            <Select value={data.tax_mode} onValueChange={(v) => setData('tax_mode', v)}>
+                                <SelectTrigger className="h-9 text-xs">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="INCLUDED">Precios incluyen IGV</SelectItem>
+                                    <SelectItem value="PLUS_TAX">Más 18% IGV</SelectItem>
+                                    <SelectItem value="EXEMPT">Exonerado IGV</SelectItem>
+                                </SelectContent>
+                            </Select>
+                        </div>
+
+                        <div className="space-y-1">
+                            <Label className="text-xs">Moneda</Label>
+                            <Select value={data.currency_code} onValueChange={(v) => setData('currency_code', v)}>
+                                <SelectTrigger className="h-9 text-xs">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="PEN">Soles (S/)</SelectItem>
+                                    <SelectItem value="USD">Dólares ($)</SelectItem>
+                                </SelectContent>
+                            </Select>
+                        </div>
+
+                        {data.currency_code === 'USD' && (
+                            <div className="space-y-1">
+                                <Label className="text-xs">Tipo de Cambio</Label>
+                                <Input
+                                    type="number"
+                                    step="0.001"
+                                    min="0.01"
+                                    className="h-9 text-xs"
+                                    value={data.exchange_rate}
+                                    onChange={(e) => setData('exchange_rate', Number(e.target.value))}
+                                />
+                            </div>
+                        )}
+
+                        <div className="flex items-center gap-2 lg:col-span-2 pt-4">
+                            <Checkbox
+                                id="group_by_item_type"
+                                checked={Boolean(data.group_by_item_type)}
+                                onCheckedChange={(c) => setData('group_by_item_type', Boolean(c))}
+                            />
+                            <Label htmlFor="group_by_item_type" className="text-xs cursor-pointer">
+                                Agrupar automáticamente por secciones en PDF A4 (Suministros / Servicios)
+                            </Label>
+                        </div>
+                    </CardContent>
+                </Card>
+
+                {/* Bloque 2: Barra para Insertar Conceptos (Producto / Suministro / Servicio Catálogo / Servicio Al Vuelo) */}
+                <Card>
+                    <CardHeader className="pb-3">
+                        <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                            <Layers className="h-4 w-4 text-primary" />
+                            2. Conceptos Cotizados ({data.lines.length})
+                        </CardTitle>
+                    </CardHeader>
+                    <CardContent className="space-y-4">
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-center bg-muted/25 p-3 rounded-lg border">
+                            {/* Buscador de Producto */}
+                            <div className="relative lg:col-span-5" ref={searchContainerRef}>
+                                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                                <Input
+                                    placeholder="Buscar producto / repuesto del inventario..."
+                                    className="pl-8 h-9 text-xs"
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    onFocus={() => searchResults.length > 0 && setIsSearchOpen(true)}
+                                />
+                                {isSearching && <Loader2 className="absolute right-2.5 top-2.5 h-4 w-4 animate-spin text-muted-foreground" />}
+                                {isSearchOpen && searchResults.length > 0 && (
+                                    <div className="absolute z-50 mt-1 w-full rounded-lg border bg-popover shadow-lg max-h-60 overflow-y-auto">
+                                        {searchResults.map((p) => (
+                                            <button
+                                                key={p.id}
+                                                type="button"
+                                                onClick={() => addProductLine(p)}
+                                                className="w-full px-3 py-2 text-left text-xs hover:bg-muted flex items-center justify-between border-b last:border-b-0"
+                                            >
+                                                <div>
+                                                    <div className="font-semibold text-foreground">{p.name}</div>
+                                                    <div className="text-[10px] text-muted-foreground">
+                                                        Ref: {p.primary_reference || p.internal_code || '-'} · Stock:{' '}
+                                                        {Number(p.available_quantity ?? p.current_stock ?? 0)}
+                                                    </div>
+                                                </div>
+                                                <span className="font-mono font-semibold text-primary">
+                                                    S/ {Number(p.unit_price ?? p.suggested_price ?? 0).toFixed(2)}
+                                                </span>
+                                            </button>
+                                        ))}
                                     </div>
                                 )}
+                            </div>
 
-                                <div className="space-y-1.5">
-                                    <Label className="text-xs">Sucursal Emisora</Label>
-                                    <Select value={data.branch_id} onValueChange={(val) => setData('branch_id', val)}>
-                                        <SelectTrigger className="h-9">
-                                            <SelectValue placeholder="Seleccione sucursal" />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                            {branches.map((b) => (
-                                                <SelectItem key={b.id} value={String(b.id)}>
-                                                    {b.name}
+                            {/* Selector de Catálogo de Servicios */}
+                            <div className="lg:col-span-3">
+                                <Select
+                                    value={selectedCatalogId}
+                                    onValueChange={(val) => {
+                                        setSelectedCatalogId(val);
+                                        addServiceFromCatalog(val);
+                                    }}
+                                >
+                                    <SelectTrigger className="h-9 text-xs border-sky-500/40">
+                                        <div className="flex items-center gap-1.5 truncate">
+                                            <Wrench className="h-3.5 w-3.5 text-sky-500 shrink-0" />
+                                            <SelectValue placeholder="+ Servicio del Catálogo..." />
+                                        </div>
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        {service_catalogs.length === 0 ? (
+                                            <div className="p-2 text-xs text-muted-foreground">Sin plantillas aún</div>
+                                        ) : (
+                                            service_catalogs.map((s) => (
+                                                <SelectItem key={s.id} value={String(s.id)}>
+                                                    {s.code} — {s.name} ({s.default_unit})
                                                 </SelectItem>
-                                            ))}
-                                        </SelectContent>
-                                    </Select>
-                                </div>
-
-                                <div className="grid grid-cols-2 gap-3">
-                                    <div className="space-y-1.5">
-                                        <Label className="text-xs">Fecha Emisión</Label>
-                                        <Input
-                                            type="date"
-                                            value={data.operation_date}
-                                            onChange={(e) => setData('operation_date', e.target.value)}
-                                            className="h-9"
-                                        />
-                                    </div>
-                                    <div className="space-y-1.5">
-                                        <Label className="text-xs flex items-center justify-between">
-                                            <span>Validez (Días)</span>
-                                            <span className="text-[10px] text-muted-foreground font-normal">Sugerido: 15</span>
-                                        </Label>
-                                        <Input
-                                            type="number"
-                                            min={1}
-                                            max={180}
-                                            step="1"
-                                            placeholder="15"
-                                            value={data.validity_days}
-                                            onFocus={(e) => e.target.select()}
-                                            onChange={(e) => {
-                                                const raw = e.target.value;
-                                                setData('validity_days', raw === '' ? '' : parseInt(raw, 10));
-                                            }}
-                                            onBlur={() => {
-                                                const parsed = parseInt(String(data.validity_days), 10);
-                                                if (isNaN(parsed) || parsed < 1) {
-                                                    setData('validity_days', 15);
-                                                }
-                                            }}
-                                            className="h-9"
-                                        />
-                                    </div>
-                                </div>
-
-                                <div className="grid grid-cols-2 gap-3">
-                                    <div className="space-y-1.5">
-                                        <Label className="text-xs">Moneda</Label>
-                                        <Select value={data.currency_code} onValueChange={(val) => setData('currency_code', val)}>
-                                            <SelectTrigger className="h-9">
-                                                <SelectValue />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                <SelectItem value="PEN">Soles (PEN S/)</SelectItem>
-                                                <SelectItem value="USD">Dólares (USD $)</SelectItem>
-                                            </SelectContent>
-                                        </Select>
-                                    </div>
-                                    <div className="space-y-1.5">
-                                        <Label className="text-xs">Régimen IGV</Label>
-                                        <Select value={data.tax_mode} onValueChange={(val) => setData('tax_mode', val)}>
-                                            <SelectTrigger className="h-9">
-                                                <SelectValue />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                <SelectItem value="INCLUDED">IGV Incluido (18%)</SelectItem>
-                                                <SelectItem value="PLUS_TAX">+ 18% IGV</SelectItem>
-                                                <SelectItem value="EXEMPT">Exonerado</SelectItem>
-                                            </SelectContent>
-                                        </Select>
-                                    </div>
-                                </div>
-
-                                <div className="space-y-1.5">
-                                    <Label className="text-xs">Condición de Pago</Label>
-                                    <Input
-                                        value={data.payment_terms}
-                                        onChange={(e) => setData('payment_terms', e.target.value)}
-                                        placeholder="Ej: Contado, Crédito a 15 días, 50% anticipo..."
-                                        className="h-9"
-                                    />
-                                </div>
-
-                                <div className="space-y-1.5">
-                                    <Label className="text-xs">Tiempo de Entrega General</Label>
-                                    <Input
-                                        value={data.delivery_time}
-                                        onChange={(e) => setData('delivery_time', e.target.value)}
-                                        placeholder="Ej: Entrega inmediata en tienda / 24 hrs..."
-                                        className="h-9"
-                                    />
-                                </div>
-
-                                <div className="space-y-1.5">
-                                    <Label className="text-xs">Notas / Observaciones</Label>
-                                    <Textarea
-                                        value={data.notes}
-                                        onChange={(e) => setData('notes', e.target.value)}
-                                        placeholder="Instrucciones adicionales para el cliente..."
-                                        className="h-20 text-xs"
-                                    />
-                                </div>
-                            </CardContent>
-                        </Card>
-                    </div>
-
-                    {/* Columna Derecha: Búsqueda y Tabla de Repuestos */}
-                    <div className="lg:col-span-2 space-y-6">
-                        <Card className="border border-border/60 shadow-xs">
-                            <CardHeader className="pb-3">
-                                <CardTitle className="text-sm font-semibold flex items-center justify-between">
-                                    <span>Repuestos & Artículos a Cotizar</span>
-                                    <span className="text-xs font-normal text-muted-foreground">
-                                        {data.lines.length} {data.lines.length === 1 ? 'ítem' : 'ítems'} agregados
-                                    </span>
-                                </CardTitle>
-                            </CardHeader>
-                            <CardContent className="space-y-4">
-                                {/* Buscador de repuestos con autosugerencias y resaltado */}
-                                <div className="relative" ref={searchContainerRef}>
-                                    <div className="flex items-center gap-2 border rounded-md px-3 py-2 focus-within:ring-2 focus-within:ring-primary/40 focus-within:border-primary bg-background shadow-2xs">
-                                        <Search className="h-4 w-4 text-primary shrink-0" />
-                                        <input
-                                            type="text"
-                                            value={searchQuery}
-                                            onChange={(e) => setSearchQuery(e.target.value)}
-                                            onFocus={() => {
-                                                if (searchResults.length > 0) setIsSearchOpen(true);
-                                            }}
-                                            placeholder="Escribe para autocompletar repuesto por nombre, código interno, referencia o marca..."
-                                            className="w-full bg-transparent border-none text-sm outline-none placeholder:text-muted-foreground"
-                                        />
-                                        {searchQuery && (
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    setSearchQuery('');
-                                                    setSearchResults([]);
-                                                    setIsSearchOpen(false);
-                                                }}
-                                                className="text-muted-foreground hover:text-foreground p-0.5"
-                                                title="Limpiar búsqueda"
-                                            >
-                                                <X className="h-3.5 w-3.5" />
-                                            </button>
+                                            ))
                                         )}
-                                        {isSearching && (
-                                            <span className="text-[11px] font-medium text-primary animate-pulse whitespace-nowrap">
-                                                Buscando coincidencias...
-                                            </span>
-                                        )}
-                                    </div>
+                                    </SelectContent>
+                                </Select>
+                            </div>
 
-                                    {/* Dropdown de sugerencias de búsqueda con resaltado */}
-                                    {isSearchOpen && searchResults.length > 0 && (
-                                        <div className="absolute top-full left-0 right-0 mt-1.5 z-50 bg-popover text-popover-foreground border border-border rounded-lg shadow-xl max-h-80 overflow-y-auto divide-y divide-border/60 animate-in fade-in-50 zoom-in-95 duration-100">
-                                            <div className="p-2 bg-muted/40 text-[11px] font-semibold text-muted-foreground flex items-center justify-between">
-                                                <span className="flex items-center gap-1.5">
-                                                    <Sparkles className="h-3 w-3 text-primary" />
-                                                    Sugerencias coincidentes ({searchResults.length})
-                                                </span>
-                                                <span className="text-[10px] font-normal">Clic para agregar</span>
-                                            </div>
+                            {/* Botón Suministro Agrupado */}
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="lg:col-span-2 h-9 text-xs gap-1.5 border-indigo-500/40 text-indigo-600 dark:text-indigo-400"
+                                onClick={addGroupedSupplyLine}
+                            >
+                                <PackagePlus className="h-3.5 w-3.5" /> + Suministro
+                            </Button>
 
-                                            {searchResults.map((p) => {
-                                                const stock = Number(p.current_stock ?? p.available_quantity ?? 0);
-                                                const hasStock = stock > 0;
-                                                const price = Number(p.unit_price || p.suggested_price || 0);
+                            {/* Botón Servicio Al Vuelo (CUSTOM) */}
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="lg:col-span-2 h-9 text-xs gap-1.5 border-purple-500/40 text-purple-600 dark:text-purple-400"
+                                onClick={addCustomServiceLine}
+                            >
+                                <Sparkles className="h-3.5 w-3.5" /> + Servicio Nuevo
+                            </Button>
+                        </div>
 
-                                                return (
-                                                    <div
-                                                        key={p.id}
-                                                        onClick={() => handleAddProduct(p)}
-                                                        className="p-3 hover:bg-accent/60 cursor-pointer flex items-center justify-between gap-3 transition-colors group"
-                                                    >
-                                                        <div className="min-w-0 flex-1">
-                                                            <div className="font-semibold text-sm text-foreground flex items-center gap-2 flex-wrap">
-                                                                <span>{highlightMatch(p.name, searchQuery)}</span>
-                                                                {!hasStock ? (
-                                                                    <Badge variant="outline" className="bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30 text-[10px] py-0 px-1.5 font-medium">
-                                                                        Sin Stock (Bajo Pedido)
-                                                                    </Badge>
-                                                                ) : (
-                                                                    <Badge variant="outline" className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 text-[10px] py-0 px-1.5 font-medium">
-                                                                        Stock disponible
-                                                                    </Badge>
-                                                                )}
-                                                            </div>
+                        {/* Lista de Líneas */}
+                        {data.lines.length === 0 ? (
+                            <div className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">
+                                Agrega productos del catálogo, suministros agrupados o servicios técnicos para armar tu propuesta comercial.
+                            </div>
+                        ) : (
+                            <div className="space-y-3">
+                                {data.lines.map((line, idx) => {
+                                    const qty = Number(line.quantity) || 0;
+                                    const price = Number(line.unit_price) || 0;
+                                    const disc = Number(line.discount_amount) || 0;
+                                    const lineNet = Math.max(0, qty * price - disc);
 
-                                                            {/* Referencias, códigos y marca */}
-                                                            <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 font-mono">
-                                                                {(p.primary_reference || p.sku) && (
-                                                                    <span className="flex items-center gap-1">
-                                                                        <Hash className="h-3 w-3 text-muted-foreground/70" />
-                                                                        Ref: <strong className="text-foreground">{highlightMatch(p.primary_reference || p.sku, searchQuery)}</strong>
-                                                                    </span>
-                                                                )}
+                                    return (
+                                        <div key={line.local_key} className="rounded-xl border bg-card p-3.5 space-y-3 shadow-2xs">
+                                            {/* Fila económica principal */}
+                                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-end">
+                                                <div className="lg:col-span-5 space-y-1">
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="text-xs font-mono text-muted-foreground">#{idx + 1}</span>
+                                                        {itemTypeBadge(line.item_type)}
+                                                        {line.item_type === 'PRODUCT' && line.current_stock <= 0 && (
+                                                            <Badge variant="outline" className="text-[10px] text-amber-600 border-amber-500/40">
+                                                                Pedido Especial
+                                                            </Badge>
+                                                        )}
+                                                    </div>
+                                                    <Input
+                                                        className="h-9 text-xs font-medium"
+                                                        placeholder="Nombre o título del producto / suministro / servicio *"
+                                                        value={line.title}
+                                                        onChange={(e) => updateLine(idx, { title: e.target.value })}
+                                                    />
+                                                </div>
 
-                                                                {p.internal_code && (
-                                                                    <span className="flex items-center gap-1">
-                                                                        <Layers className="h-3 w-3 text-muted-foreground/70" />
-                                                                        Cód: <strong className="text-foreground">{highlightMatch(p.internal_code, searchQuery)}</strong>
-                                                                    </span>
-                                                                )}
+                                                <div className="lg:col-span-1 space-y-1">
+                                                    <Label className="text-[10px]">Unidad</Label>
+                                                    <Input
+                                                        className="h-9 text-xs"
+                                                        value={line.unit_code}
+                                                        onChange={(e) => updateLine(idx, { unit_code: e.target.value })}
+                                                    />
+                                                </div>
 
-                                                                {p.brand?.name && (
-                                                                    <span className="flex items-center gap-1 font-sans">
-                                                                        <Tag className="h-3 w-3 text-muted-foreground/70" />
-                                                                        Marca: <strong className="text-foreground">{highlightMatch(p.brand.name, searchQuery)}</strong>
-                                                                    </span>
-                                                                )}
+                                                <div className="lg:col-span-1 space-y-1">
+                                                    <Label className="text-[10px]">Cant.</Label>
+                                                    <Input
+                                                        type="number"
+                                                        step="0.01"
+                                                        min="0.01"
+                                                        className="h-9 text-xs text-right font-mono"
+                                                        value={line.quantity}
+                                                        onChange={(e) => updateLine(idx, { quantity: e.target.value })}
+                                                    />
+                                                </div>
 
-                                                                <span className="font-sans ml-auto sm:ml-0 text-muted-foreground">
-                                                                    Stock: <strong className={hasStock ? 'text-foreground' : 'text-amber-600 font-bold'}>{stock} {p.unit?.code || 'NIU'}</strong>
-                                                                </span>
-                                                            </div>
-                                                        </div>
+                                                <div className="lg:col-span-2 space-y-1">
+                                                    <Label className="text-[10px]">P. Unit ({currencySymbol})</Label>
+                                                    <Input
+                                                        type="number"
+                                                        step="0.01"
+                                                        min="0"
+                                                        className="h-9 text-xs text-right font-mono"
+                                                        value={line.unit_price}
+                                                        onChange={(e) => updateLine(idx, { unit_price: e.target.value })}
+                                                    />
+                                                </div>
 
-                                                        {/* Precio y botón de agregar */}
-                                                        <div className="text-right shrink-0 flex items-center gap-2">
-                                                            <div className="flex flex-col items-end">
-                                                                <span className="text-[11px] text-muted-foreground">Precio Unit.</span>
-                                                                <span className="text-sm font-bold text-primary font-mono">
-                                                                    S/ {price.toFixed(2)}
-                                                                </span>
-                                                            </div>
-                                                            <Button
-                                                                type="button"
-                                                                size="icon"
-                                                                variant="outline"
-                                                                className="h-7 w-7 rounded-full border-primary/30 text-primary group-hover:bg-primary group-hover:text-primary-foreground transition-all shrink-0 ml-1"
-                                                            >
-                                                                <Plus className="h-3.5 w-3.5" />
-                                                            </Button>
+                                                <div className="lg:col-span-1 space-y-1">
+                                                    <Label className="text-[10px]">Desc.</Label>
+                                                    <Input
+                                                        type="number"
+                                                        step="0.01"
+                                                        min="0"
+                                                        className="h-9 text-xs text-right font-mono"
+                                                        value={line.discount_amount}
+                                                        onChange={(e) => updateLine(idx, { discount_amount: e.target.value })}
+                                                    />
+                                                </div>
+
+                                                <div className="lg:col-span-2 flex items-center justify-between gap-1 pb-0.5">
+                                                    <div className="text-right flex-1">
+                                                        <div className="text-[10px] text-muted-foreground">Importe</div>
+                                                        <div className="font-mono text-sm font-bold text-foreground">
+                                                            {currencySymbol} {lineNet.toFixed(2)}
                                                         </div>
                                                     </div>
-                                                );
-                                            })}
-                                        </div>
-                                    )}
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="icon"
+                                                        className="h-8 w-8"
+                                                        onClick={() => updateLine(idx, { expanded: !line.expanded })}
+                                                        title="Detalle técnico y costos"
+                                                    >
+                                                        {line.expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                                                    </Button>
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="icon"
+                                                        className="h-8 w-8 text-red-500"
+                                                        onClick={() => removeLine(idx)}
+                                                    >
+                                                        <Trash2 className="h-4 w-4" />
+                                                    </Button>
+                                                </div>
+                                            </div>
 
-                                    {/* Estado vacío cuando busca y no encuentra */}
-                                    {isSearchOpen && !isSearching && searchQuery.trim().length >= 2 && searchResults.length === 0 && (
-                                        <div className="absolute top-full left-0 right-0 mt-1.5 z-50 bg-popover text-popover-foreground border border-border rounded-lg shadow-xl p-4 text-center animate-in fade-in-50 duration-100">
-                                            <p className="text-xs text-muted-foreground">
-                                                No se encontraron repuestos que coincidan con <strong className="text-foreground">"{searchQuery}"</strong> en nombre, referencia o códigos.
-                                            </p>
-                                        </div>
-                                    )}
-                                </div>
+                                            {/* Panel Técnico / Costos Expandible */}
+                                            {line.expanded && (
+                                                <div className="border-t pt-3 space-y-3 bg-muted/15 rounded-lg p-3">
+                                                    {/* Checkbox Guardar al vuelo si es CUSTOM */}
+                                                    {line.item_type === 'CUSTOM' && !line.service_catalog_id && (
+                                                        <div className="flex flex-wrap items-center gap-3 p-2.5 rounded-md bg-purple-500/10 border border-purple-500/25">
+                                                            <div className="flex items-center gap-2">
+                                                                <Checkbox
+                                                                    id={`save-cat-${line.local_key}`}
+                                                                    checked={line.save_to_catalog}
+                                                                    onCheckedChange={(c) => updateLine(idx, { save_to_catalog: Boolean(c) })}
+                                                                />
+                                                                <Label htmlFor={`save-cat-${line.local_key}`} className="text-xs font-medium cursor-pointer">
+                                                                    Guardar también en el Catálogo Maestro de Servicios (auto-genera código SER-XXX)
+                                                                </Label>
+                                                            </div>
+                                                            {line.save_to_catalog && (
+                                                                <Input
+                                                                    className="h-7 w-44 text-xs"
+                                                                    placeholder="Categoría (ej. Instalación)"
+                                                                    value={line.service_category}
+                                                                    onChange={(e) => updateLine(idx, { service_category: e.target.value })}
+                                                                />
+                                                            )}
+                                                        </div>
+                                                    )}
 
-                                {/* Tabla de líneas */}
-                                <div className="rounded-md border border-border/60 overflow-hidden">
-                                    <table className="w-full text-left text-xs">
-                                        <thead className="bg-muted/60 text-muted-foreground uppercase font-semibold border-b">
-                                            <tr>
-                                                <th className="py-2.5 px-3">Repuesto / Detalle</th>
-                                                <th className="py-2.5 px-3 w-20 text-center">Cant.</th>
-                                                <th className="py-2.5 px-3 w-28 text-right">P. Unitario</th>
-                                                <th className="py-2.5 px-3 w-24 text-right">Desc.</th>
-                                                <th className="py-2.5 px-3 w-28 text-right">Total</th>
-                                                <th className="py-2.5 px-2 w-10 text-center"></th>
-                                            </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-border/50">
-                                            {data.lines.length === 0 ? (
-                                                <tr>
-                                                    <td colSpan={6} className="py-8 text-center text-muted-foreground">
-                                                        Usa el buscador superior para agregar repuestos a la cotización.
-                                                    </td>
-                                                </tr>
-                                            ) : (
-                                                data.lines.map((line, idx) => {
-                                                    const isSpecial = line.current_stock <= 0;
-                                                    const lineTotal = Math.max(0, ((Number(line.quantity) || 0) * (Number(line.unit_price) || 0)) - (Number(line.discount_amount) || 0));
-                                                    return (
-                                                        <tr key={idx} className={isSpecial ? 'bg-amber-50/30 dark:bg-amber-950/10' : ''}>
-                                                            <td className="py-2.5 px-3 space-y-1">
-                                                                <div className="font-medium text-foreground flex items-center gap-1.5">
-                                                                    {line.product_name}
-                                                                    {isSpecial && (
-                                                                        <span className="text-[10px] text-amber-700 bg-amber-100 dark:bg-amber-900/40 px-1.5 py-0.2 rounded font-semibold flex items-center gap-0.5">
-                                                                            <AlertTriangle className="h-3 w-3" /> Pedido Especial
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                                <div className="text-[11px] text-muted-foreground flex items-center gap-2 font-mono">
-                                                                    <span>Ref: {line.product_reference}</span>
-                                                                    <span>• U.M: {line.unit_code}</span>
-                                                                </div>
-                                                                {isSpecial && (
-                                                                    <div className="flex items-center gap-1.5 pt-1">
-                                                                        <Clock className="h-3 w-3 text-amber-600" />
-                                                                        <Input
-                                                                            type="text"
-                                                                            value={line.delivery_time_line}
-                                                                            onChange={(e) => handleUpdateLine(idx, 'delivery_time_line', e.target.value)}
-                                                                            placeholder="Tiempo de llegada estimado..."
-                                                                            className="h-6 text-[11px] max-w-[200px]"
-                                                                        />
-                                                                    </div>
-                                                                )}
-                                                            </td>
-                                                            <td className="py-2.5 px-3 text-center">
+                                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                                                        <div className="md:col-span-2 space-y-1">
+                                                            <Label className="text-[11px]">Descripción / Alcance General</Label>
+                                                            <Input
+                                                                className="h-8 text-xs"
+                                                                placeholder="Detalle adicional que aparecerá debajo del título..."
+                                                                value={line.description}
+                                                                onChange={(e) => updateLine(idx, { description: e.target.value })}
+                                                            />
+                                                        </div>
+                                                        <div className="grid grid-cols-2 gap-2">
+                                                            <div className="space-y-1">
+                                                                <Label className="text-[11px]">Cta. PCGE</Label>
                                                                 <Input
-                                                                    type="number"
-                                                                    min={1}
-                                                                    step="1"
-                                                                    placeholder="1"
-                                                                    value={line.quantity}
-                                                                    onFocus={(e) => e.target.select()}
-                                                                    onChange={(e) => {
-                                                                        const raw = e.target.value;
-                                                                        handleUpdateLine(idx, 'quantity', raw === '' ? '' : parseInt(raw, 10));
-                                                                    }}
-                                                                    onBlur={() => {
-                                                                        const parsed = parseInt(String(line.quantity), 10);
-                                                                        if (isNaN(parsed) || parsed < 1) {
-                                                                            handleUpdateLine(idx, 'quantity', 1);
-                                                                        }
-                                                                    }}
-                                                                    className="h-8 text-center text-xs"
+                                                                    className="h-8 text-xs font-mono"
+                                                                    value={line.accounting_account_code}
+                                                                    onChange={(e) => updateLine(idx, { accounting_account_code: e.target.value })}
                                                                 />
-                                                            </td>
-                                                            <td className="py-2.5 px-3 text-right">
+                                                            </div>
+                                                            <div className="space-y-1">
+                                                                <Label className="text-[11px]">Costo Unit. Interno</Label>
                                                                 <Input
                                                                     type="number"
-                                                                    min={0}
                                                                     step="0.01"
-                                                                    placeholder="0.00"
-                                                                    value={line.unit_price}
-                                                                    onFocus={(e) => e.target.select()}
-                                                                    onChange={(e) => handleUpdateLine(idx, 'unit_price', e.target.value)}
-                                                                    onBlur={() => {
-                                                                        const parsed = parseFloat(String(line.unit_price));
-                                                                        handleUpdateLine(idx, 'unit_price', isNaN(parsed) || parsed < 0 ? 0 : parsed);
-                                                                    }}
-                                                                    className="h-8 text-right text-xs"
+                                                                    min="0"
+                                                                    className="h-8 text-xs font-mono text-right"
+                                                                    value={line.unit_cost_base}
+                                                                    onChange={(e) => updateLine(idx, { unit_cost_base: e.target.value })}
                                                                 />
-                                                            </td>
-                                                            <td className="py-2.5 px-3 text-right">
-                                                                <Input
-                                                                    type="number"
-                                                                    min={0}
-                                                                    step="0.01"
-                                                                    placeholder="0.00"
-                                                                    value={line.discount_amount}
-                                                                    onFocus={(e) => e.target.select()}
-                                                                    onChange={(e) => handleUpdateLine(idx, 'discount_amount', e.target.value)}
-                                                                    onBlur={() => {
-                                                                        const parsed = parseFloat(String(line.discount_amount));
-                                                                        handleUpdateLine(idx, 'discount_amount', isNaN(parsed) || parsed < 0 ? 0 : parsed);
-                                                                    }}
-                                                                    className="h-8 text-right text-xs"
-                                                                />
-                                                            </td>
-                                                            <td className="py-2.5 px-3 text-right font-bold text-foreground">
-                                                                {data.currency_code === 'USD' ? '$' : 'S/'} {lineTotal.toFixed(2)}
-                                                            </td>
-                                                            <td className="py-2.5 px-2 text-center">
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    {/* Componentes incluidos para SUPPLY */}
+                                                    {line.item_type === 'SUPPLY' && (
+                                                        <div className="space-y-2">
+                                                            <div className="flex items-center justify-between">
+                                                                <Label className="text-xs font-semibold flex items-center gap-1.5">
+                                                                    <Box className="h-3.5 w-3.5 text-indigo-500" /> Materiales incluidos en el Suministro
+                                                                </Label>
                                                                 <Button
                                                                     type="button"
-                                                                    variant="ghost"
-                                                                    size="icon"
-                                                                    className="h-7 w-7 text-rose-500 hover:text-rose-700 hover:bg-rose-50"
-                                                                    onClick={() => handleRemoveLine(idx)}
+                                                                    size="sm"
+                                                                    variant="outline"
+                                                                    className="h-7 text-xs gap-1"
+                                                                    onClick={() =>
+                                                                        updateLine(idx, {
+                                                                            supply_components: [
+                                                                                ...line.supply_components,
+                                                                                { product_id: null, text: '', qty: 1, unit: 'UND' },
+                                                                            ],
+                                                                        })
+                                                                    }
                                                                 >
-                                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                                    <Plus className="h-3 w-3" /> Material
                                                                 </Button>
-                                                            </td>
-                                                        </tr>
-                                                    );
-                                                })
-                                            )}
-                                        </tbody>
-                                    </table>
-                                </div>
+                                                            </div>
+                                                            {line.supply_components.map((comp, cIdx) => (
+                                                                <div key={cIdx} className="grid grid-cols-12 gap-2 items-center">
+                                                                    <Input
+                                                                        className="col-span-7 h-8 text-xs"
+                                                                        placeholder="Ej. Fibra óptica Furukawa OM4 MM 12 hilos de 80m"
+                                                                        value={comp.text}
+                                                                        onChange={(e) => {
+                                                                            const copy = [...line.supply_components];
+                                                                            copy[cIdx] = { ...copy[cIdx], text: e.target.value };
+                                                                            updateLine(idx, { supply_components: copy });
+                                                                        }}
+                                                                    />
+                                                                    <Input
+                                                                        type="number"
+                                                                        className="col-span-2 h-8 text-xs text-right"
+                                                                        value={comp.qty}
+                                                                        onChange={(e) => {
+                                                                            const copy = [...line.supply_components];
+                                                                            copy[cIdx] = { ...copy[cIdx], qty: Number(e.target.value) };
+                                                                            updateLine(idx, { supply_components: copy });
+                                                                        }}
+                                                                    />
+                                                                    <Input
+                                                                        className="col-span-2 h-8 text-xs"
+                                                                        value={comp.unit}
+                                                                        onChange={(e) => {
+                                                                            const copy = [...line.supply_components];
+                                                                            copy[cIdx] = { ...copy[cIdx], unit: e.target.value };
+                                                                            updateLine(idx, { supply_components: copy });
+                                                                        }}
+                                                                    />
+                                                                    <Button
+                                                                        type="button"
+                                                                        size="icon"
+                                                                        variant="ghost"
+                                                                        className="col-span-1 h-7 w-7 text-red-500"
+                                                                        onClick={() =>
+                                                                            updateLine(idx, {
+                                                                                supply_components: line.supply_components.filter((_, i) => i !== cIdx),
+                                                                            })
+                                                                        }
+                                                                    >
+                                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                                    </Button>
+                                                                </div>
+                                                            ))}
+                                                        </div>
+                                                    )}
 
-                                {/* Resumen de totales */}
-                                <div className="flex justify-end pt-2">
-                                    <div className="w-full sm:w-72 border rounded-md p-3 space-y-2 bg-muted/30 text-xs">
-                                        <div className="flex justify-between">
-                                            <span className="text-muted-foreground">Subtotal Gravado:</span>
-                                            <span className="font-medium">{data.currency_code === 'USD' ? '$' : 'S/'} {totals.subtotal.toFixed(2)}</span>
+                                                    {/* Actividades, Especificaciones y Entregables para SERVICE / CUSTOM */}
+                                                    {(line.item_type === 'SERVICE' || line.item_type === 'CUSTOM') && (
+                                                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                                            {/* Actividades */}
+                                                            <div className="space-y-2">
+                                                                <div className="flex items-center justify-between">
+                                                                    <Label className="text-xs font-semibold">Actividades del Servicio</Label>
+                                                                    <Button
+                                                                        type="button"
+                                                                        size="sm"
+                                                                        variant="outline"
+                                                                        className="h-7 text-xs gap-1"
+                                                                        onClick={() =>
+                                                                            updateLine(idx, {
+                                                                                technical_activities: [
+                                                                                    ...line.technical_activities,
+                                                                                    { order: line.technical_activities.length + 1, text: '' },
+                                                                                ],
+                                                                            })
+                                                                        }
+                                                                    >
+                                                                        <Plus className="h-3 w-3" /> Actividad
+                                                                    </Button>
+                                                                </div>
+                                                                {line.technical_activities.map((act, aIdx) => (
+                                                                    <div key={aIdx} className="flex items-center gap-1.5">
+                                                                        <span className="text-[11px] font-mono text-muted-foreground w-5">{aIdx + 1}.</span>
+                                                                        <Input
+                                                                            className="flex-1 h-8 text-xs"
+                                                                            placeholder="Ej. Fusión de 108 hilos y pruebas funcionales"
+                                                                            value={act.text}
+                                                                            onChange={(e) => {
+                                                                                const copy = [...line.technical_activities];
+                                                                                copy[aIdx] = { ...copy[aIdx], text: e.target.value };
+                                                                                updateLine(idx, { technical_activities: copy });
+                                                                            }}
+                                                                        />
+                                                                        <Button
+                                                                            type="button"
+                                                                            size="icon"
+                                                                            variant="ghost"
+                                                                            className="h-7 w-7 text-red-500"
+                                                                            onClick={() =>
+                                                                                updateLine(idx, {
+                                                                                    technical_activities: line.technical_activities.filter((_, i) => i !== aIdx),
+                                                                                })
+                                                                            }
+                                                                        >
+                                                                            <Trash2 className="h-3.5 w-3.5" />
+                                                                        </Button>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+
+                                                            {/* Especificaciones & Entregables */}
+                                                            <div className="space-y-3">
+                                                                <div className="space-y-1.5">
+                                                                    <div className="flex items-center justify-between">
+                                                                        <Label className="text-xs font-semibold">Especificaciones Técnicas</Label>
+                                                                        <Button
+                                                                            type="button"
+                                                                            size="sm"
+                                                                            variant="outline"
+                                                                            className="h-7 text-xs gap-1"
+                                                                            onClick={() =>
+                                                                                updateLine(idx, {
+                                                                                    technical_specifications: [...line.technical_specifications, { key: '', value: '' }],
+                                                                                })
+                                                                            }
+                                                                        >
+                                                                            <Plus className="h-3 w-3" /> Espec.
+                                                                        </Button>
+                                                                    </div>
+                                                                    {line.technical_specifications.map((sp, sIdx) => (
+                                                                        <div key={sIdx} className="grid grid-cols-12 gap-1.5 items-center">
+                                                                            <Input
+                                                                                className="col-span-5 h-7 text-xs"
+                                                                                placeholder="Clave (ej. Hilos)"
+                                                                                value={sp.key}
+                                                                                onChange={(e) => {
+                                                                                    const copy = [...line.technical_specifications];
+                                                                                    copy[sIdx] = { ...copy[sIdx], key: e.target.value };
+                                                                                    updateLine(idx, { technical_specifications: copy });
+                                                                                }}
+                                                                            />
+                                                                            <Input
+                                                                                className="col-span-6 h-7 text-xs"
+                                                                                placeholder="Valor (ej. 108 hilos OM4)"
+                                                                                value={sp.value}
+                                                                                onChange={(e) => {
+                                                                                    const copy = [...line.technical_specifications];
+                                                                                    copy[sIdx] = { ...copy[sIdx], value: e.target.value };
+                                                                                    updateLine(idx, { technical_specifications: copy });
+                                                                                }}
+                                                                            />
+                                                                            <Button
+                                                                                type="button"
+                                                                                size="icon"
+                                                                                variant="ghost"
+                                                                                className="col-span-1 h-7 w-7 text-red-500"
+                                                                                onClick={() =>
+                                                                                    updateLine(idx, {
+                                                                                        technical_specifications: line.technical_specifications.filter((_, i) => i !== sIdx),
+                                                                                    })
+                                                                                }
+                                                                            >
+                                                                                <Trash2 className="h-3 w-3" />
+                                                                            </Button>
+                                                                        </div>
+                                                                    ))}
+                                                                </div>
+
+                                                                <div className="space-y-1.5">
+                                                                    <div className="flex items-center justify-between">
+                                                                        <Label className="text-xs font-semibold">Entregables</Label>
+                                                                        <Button
+                                                                            type="button"
+                                                                            size="sm"
+                                                                            variant="outline"
+                                                                            className="h-7 text-xs gap-1"
+                                                                            onClick={() =>
+                                                                                updateLine(idx, { technical_deliverables: [...line.technical_deliverables, ''] })
+                                                                            }
+                                                                        >
+                                                                            <Plus className="h-3 w-3" /> Entregable
+                                                                        </Button>
+                                                                    </div>
+                                                                    {line.technical_deliverables.map((del, dIdx) => (
+                                                                        <div key={dIdx} className="flex items-center gap-1.5">
+                                                                            <Check className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                                                                            <Input
+                                                                                className="flex-1 h-7 text-xs"
+                                                                                placeholder="Ej. Informe de certificación OTDR"
+                                                                                value={del}
+                                                                                onChange={(e) => {
+                                                                                    const copy = [...line.technical_deliverables];
+                                                                                    copy[dIdx] = e.target.value;
+                                                                                    updateLine(idx, { technical_deliverables: copy });
+                                                                                }}
+                                                                            />
+                                                                            <Button
+                                                                                type="button"
+                                                                                size="icon"
+                                                                                variant="ghost"
+                                                                                className="h-7 w-7 text-red-500"
+                                                                                onClick={() =>
+                                                                                    updateLine(idx, {
+                                                                                        technical_deliverables: line.technical_deliverables.filter((_, i) => i !== dIdx),
+                                                                                    })
+                                                                                }
+                                                                            >
+                                                                                <Trash2 className="h-3 w-3" />
+                                                                            </Button>
+                                                                        </div>
+                                                                    ))}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
                                         </div>
-                                        {totals.discount > 0 && (
-                                            <div className="flex justify-between text-emerald-600">
-                                                <span>Descuentos:</span>
-                                                <span className="font-medium">- {data.currency_code === 'USD' ? '$' : 'S/'} {totals.discount.toFixed(2)}</span>
-                                            </div>
-                                        )}
-                                        <div className="flex justify-between">
-                                            <span className="text-muted-foreground">I.G.V. (18%):</span>
-                                            <span className="font-medium">{data.currency_code === 'USD' ? '$' : 'S/'} {totals.tax.toFixed(2)}</span>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </CardContent>
+                </Card>
+
+                {/* Bloque 3: Condiciones Comerciales + Resumen Económico, SPOT y Rentabilidad */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                    <Card className="lg:col-span-7">
+                        <CardHeader className="pb-3">
+                            <CardTitle className="text-sm font-semibold">3. Condiciones Comerciales</CardTitle>
+                        </CardHeader>
+                        <CardContent className="space-y-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                <div className="space-y-1">
+                                    <Label className="text-xs">Forma de Pago</Label>
+                                    <Input
+                                        className="h-9 text-xs"
+                                        placeholder="Ej. 50% adelanto, 50% conformidad"
+                                        value={data.payment_terms}
+                                        onChange={(e) => setData('payment_terms', e.target.value)}
+                                    />
+                                </div>
+                                <div className="space-y-1">
+                                    <Label className="text-xs">Plazo de Ejecución / Entrega</Label>
+                                    <Input
+                                        className="h-9 text-xs"
+                                        placeholder="Ej. 5 días hábiles"
+                                        value={data.delivery_time}
+                                        onChange={(e) => setData('delivery_time', e.target.value)}
+                                    />
+                                </div>
+                                <div className="space-y-1">
+                                    <Label className="text-xs">Garantía</Label>
+                                    <Input
+                                        className="h-9 text-xs"
+                                        placeholder="Ej. 12 meses por instalación"
+                                        value={data.warranty}
+                                        onChange={(e) => setData('warranty', e.target.value)}
+                                    />
+                                </div>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div className="space-y-1">
+                                    <Label className="text-xs">Exclusiones</Label>
+                                    <Textarea
+                                        rows={2}
+                                        className="text-xs"
+                                        placeholder="Ej. No incluye obra civil ni permisos municipales..."
+                                        value={data.exclusions}
+                                        onChange={(e) => setData('exclusions', e.target.value)}
+                                    />
+                                </div>
+                                <div className="space-y-1">
+                                    <Label className="text-xs">Observaciones Generales</Label>
+                                    <Textarea
+                                        rows={2}
+                                        className="text-xs"
+                                        placeholder="Notas visibles en el PDF..."
+                                        value={data.notes}
+                                        onChange={(e) => setData('notes', e.target.value)}
+                                    />
+                                </div>
+                            </div>
+                        </CardContent>
+                    </Card>
+
+                    {/* Resumen Económico + SPOT + Rentabilidad */}
+                    <Card className="lg:col-span-5">
+                        <CardHeader className="pb-3">
+                            <CardTitle className="text-sm font-semibold">4. Resumen Económico y Tributario</CardTitle>
+                        </CardHeader>
+                        <CardContent className="space-y-3 text-xs">
+                            <div className="space-y-1.5">
+                                {summary.suppliesSub > 0 && (
+                                    <div className="flex justify-between text-muted-foreground">
+                                        <span>Subtotal Suministros / Bienes (701):</span>
+                                        <span className="font-mono">{currencySymbol} {summary.suppliesSub.toFixed(2)}</span>
+                                    </div>
+                                )}
+                                {summary.servicesSub > 0 && (
+                                    <div className="flex justify-between text-muted-foreground">
+                                        <span>Subtotal Servicios Técnicos (704):</span>
+                                        <span className="font-mono">{currencySymbol} {summary.servicesSub.toFixed(2)}</span>
+                                    </div>
+                                )}
+                                <div className="flex justify-between">
+                                    <span>Base Imponible (sin IGV):</span>
+                                    <span className="font-mono font-semibold">{currencySymbol} {summary.subtotalBase.toFixed(2)}</span>
+                                </div>
+                                {summary.discountTotal > 0 && (
+                                    <div className="flex justify-between text-emerald-600">
+                                        <span>Descuentos:</span>
+                                        <span className="font-mono">- {currencySymbol} {summary.discountTotal.toFixed(2)}</span>
+                                    </div>
+                                )}
+                                <div className="flex justify-between">
+                                    <span>IGV (18%):</span>
+                                    <span className="font-mono">{currencySymbol} {summary.taxTotal.toFixed(2)}</span>
+                                </div>
+                                <div className="flex justify-between text-base font-bold border-t pt-2 text-primary">
+                                    <span>TOTAL A PAGAR:</span>
+                                    <span className="font-mono">{currencySymbol} {summary.grandTotal.toFixed(2)}</span>
+                                </div>
+                            </div>
+
+                            {/* Alerta SPOT SUNAT */}
+                            <div className={`rounded-lg border p-3 space-y-2 ${summary.spotActive ? 'bg-amber-500/10 border-amber-500/30' : 'bg-muted/20'}`}>
+                                <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                        <Checkbox
+                                            id="spot-toggle"
+                                            checked={summary.spotActive}
+                                            onCheckedChange={(c) => setData('subject_to_detraction', Boolean(c))}
+                                        />
+                                        <Label htmlFor="spot-toggle" className="text-xs font-semibold cursor-pointer flex items-center gap-1">
+                                            <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
+                                            Detracción SUNAT (SPOT)
+                                        </Label>
+                                    </div>
+                                    {summary.spotActive && (
+                                        <div className="flex items-center gap-1">
+                                            <Input
+                                                type="number"
+                                                step="0.5"
+                                                min="0"
+                                                max="100"
+                                                className="h-7 w-16 text-xs text-right font-mono"
+                                                value={data.detraction_rate}
+                                                onChange={(e) => setData('detraction_rate', Number(e.target.value))}
+                                            />
+                                            <span>%</span>
                                         </div>
-                                        <div className="border-t pt-2 flex justify-between text-sm font-bold text-primary">
-                                            <span>TOTAL COTIZACIÓN:</span>
-                                            <span>{data.currency_code === 'USD' ? '$' : 'S/'} {totals.total.toFixed(2)}</span>
+                                    )}
+                                </div>
+                                {summary.spotActive ? (
+                                    <div className="text-[11px] text-amber-800 dark:text-amber-300 space-y-0.5">
+                                        <div>
+                                            Detracción ({summary.spotRate}%): <strong className="font-mono">{currencySymbol} {summary.spotAmount.toFixed(2)}</strong>
+                                        </div>
+                                        <div>
+                                            Neto a depositar en cuenta comercial:{' '}
+                                            <strong className="font-mono">{currencySymbol} {(summary.grandTotal - summary.spotAmount).toFixed(2)}</strong>
                                         </div>
                                     </div>
-                                </div>
-                            </CardContent>
-                        </Card>
-                    </div>
-                </form>
+                                ) : (
+                                    <div className="text-[10px] text-muted-foreground">
+                                        Aplica automáticamente a servicios técnicos cuando el total supera S/ 700.00.
+                                    </div>
+                                )}
+                            </div>
 
-                {/* Modal de Cliente Rápido */}
-                <QuickCustomerDialog
-                    open={isCustomerModalOpen}
-                    onOpenChange={setIsCustomerModalOpen}
-                    onCustomerCreated={(newCust) => {
-                        setCustomerList((prev) => [newCust, ...prev]);
-                        setData('customer_id', String(newCust.id));
-                        toast.success(`Cliente ${newCust.legal_name} seleccionado.`);
-                    }}
-                />
-            </div>
+                            {/* Rentabilidad Interna (Confidencial, sin IGV) */}
+                            <div className="rounded-lg border bg-emerald-500/5 border-emerald-500/25 p-3 space-y-1">
+                                <div className="flex items-center justify-between text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                    <span className="flex items-center gap-1">
+                                        <TrendingUp className="h-3.5 w-3.5" /> Rentabilidad Interna (sin IGV — No sale en PDF)
+                                    </span>
+                                    <Badge variant="outline" className="font-mono text-[10px] border-emerald-500/40">
+                                        {summary.marginPercent}%
+                                    </Badge>
+                                </div>
+                                <div className="flex justify-between text-[11px] text-muted-foreground">
+                                    <span>Costo Interno Estimado:</span>
+                                    <span className="font-mono">{currencySymbol} {summary.costTotal.toFixed(2)}</span>
+                                </div>
+                                <div className="flex justify-between text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                                    <span>Margen Bruto Estimado:</span>
+                                    <span className="font-mono">{currencySymbol} {summary.grossMargin.toFixed(2)}</span>
+                                </div>
+                            </div>
+                        </CardContent>
+                    </Card>
+                </div>
+            </form>
+
+            <QuickCustomerDialog
+                open={isCustomerModalOpen}
+                onOpenChange={setIsCustomerModalOpen}
+                onSuccess={(newCustomer: any) => {
+                    if (newCustomer?.id) {
+                        setCustomerList((prev) => [newCustomer, ...prev]);
+                        setData('customer_id', String(newCustomer.id));
+                    }
+                }}
+            />
         </>
     );
 }
 
-QuotationsCreate.layout = {
-    breadcrumbs: [
-        { title: 'Comercial y Ventas', href: '#' },
-        { title: 'Cotizaciones', href: '/quotations' },
-        { title: 'Nueva Cotización', href: '/quotations/create' },
-    ],
-};
+QuotationsCreate.layout = (page: any) => (
+    <AppLayout
+        breadcrumbs={[
+            { title: 'Comercial y Ventas', href: '/quotations' },
+            { title: 'Cotizaciones', href: '/quotations' },
+            { title: 'Constructor Híbrido', href: '#' },
+        ]}
+    >
+        {page}
+    </AppLayout>
+);
