@@ -1,4 +1,4 @@
-import { Head, router, useForm, usePage } from '@inertiajs/react';
+import { Head, router, setLayoutProps, useForm, usePage } from '@inertiajs/react';
 import {
     AlertTriangle,
     CheckCircle2,
@@ -44,7 +44,6 @@ import {
     TableHeader,
     TableRow,
 } from '@/components/ui/table';
-import AppLayout from '@/layouts/app-layout';
 import type { BreadcrumbItem } from '@/types';
 
 const breadcrumbs: BreadcrumbItem[] = [
@@ -172,6 +171,10 @@ export default function SystemMaintenance({
         password: '',
     });
 
+    useEffect(() => {
+        setLayoutProps({ breadcrumbs });
+    }, []);
+
     // Poll updater status while checking or downloading in the background
     useEffect(() => {
         if (!['checking', 'available', 'downloading'].includes(updater.state)) {
@@ -270,7 +273,7 @@ export default function SystemMaintenance({
     };
 
     return (
-        <AppLayout breadcrumbs={breadcrumbs}>
+        <>
             <Head title="Respaldo y Sistema" />
 
             <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-4 md:p-6">
@@ -638,6 +641,6 @@ export default function SystemMaintenance({
                     </form>
                 </DialogContent>
             </Dialog>
-        </AppLayout>
+        </>
     );
 }
