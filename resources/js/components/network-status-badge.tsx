@@ -11,6 +11,23 @@ import ConfirmDialog from '@/components/confirm-dialog';
 import { useConfirmDialog } from '@/hooks/use-confirm';
 
 export function NetworkStatusBadge({ branchId }: { branchId?: number }) {
+    const isElectronDesktop = typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
+
+    if (isElectronDesktop) {
+        return (
+            <div
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold border bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
+                title="SIMAQ Escritorio: operando con base de datos local embebida"
+            >
+                <span className="relative flex h-2 w-2 shrink-0">
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                </span>
+                <Database className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="font-semibold tracking-tight">Escritorio Local</span>
+            </div>
+        );
+    }
+
     const { confirm, dialogProps } = useConfirmDialog();
     const {
         isOnline,

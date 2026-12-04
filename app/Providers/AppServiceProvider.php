@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Services\DesktopUpdaterService;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Database\Eloquent\Builder;
@@ -15,6 +16,11 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
 use Laravel\Fortify\Fortify;
+use Native\Desktop\Events\AutoUpdater\CheckingForUpdate;
+use Native\Desktop\Events\AutoUpdater\UpdateAvailable;
+use Native\Desktop\Events\AutoUpdater\UpdateCancelled;
+use Native\Desktop\Events\AutoUpdater\UpdateDownloaded;
+use Native\Desktop\Events\AutoUpdater\UpdateNotAvailable;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -33,10 +39,14 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->configureDefaults();
 
-        if (\DB::connection() instanceof SQLiteConnection) {
-            \DB::connection()->getPdo()->sqliteCreateFunction('unaccent', function ($str) {
-                return strtolower(Str::ascii($str));
-            }, 1);
+        try {
+            if (\DB::connection() instanceof SQLiteConnection) {
+                \DB::connection()->getPdo()->sqliteCreateFunction('unaccent', function ($str) {
+                    return strtolower(Str::ascii($str));
+                }, 1);
+            }
+        } catch (\Throwable) {
+            // SQLite database file may not exist yet during package:discover or build packaging.
         }
 
         Builder::macro('whereLikeAccentInsensitive', function ($column, $search) {
@@ -101,6 +111,53 @@ class AppServiceProvider extends ServiceProvider
                     Fortify::username() => 'Tu cuenta se encuentra inactiva. Contacta con el administrador.',
                 ]);
             }
+        });
+
+        $this->registerDesktopUpdaterListeners();
+    }
+
+    /**
+     * Listen to NativePHP AutoUpdater lifecycle events and cache their latest status for the UI.
+     */
+    protected function registerDesktopUpdaterListeners(): void
+    {
+        Event::listen(CheckingForUpdate::class, function (): void {
+            app(DesktopUpdaterService::class)->recordEvent('checking', [
+                'message' => 'Consultando GitHub Releases...',
+            ]);
+        });
+
+        Event::listen(UpdateAvailable::class, function (UpdateAvailable $event): void {
+            app(DesktopUpdaterService::class)->recordEvent('available', [
+                'available_version' => $event->version,
+                'release_name' => $event->releaseName,
+                'release_notes' => $event->releaseNotes,
+                'message' => "Nueva versión v{$event->version} disponible. Descargando en segundo plano...",
+            ]);
+        });
+
+        Event::listen(UpdateNotAvailable::class, function (): void {
+            app(DesktopUpdaterService::class)->recordEvent('not_available', [
+                'available_version' => null,
+                'release_name' => null,
+                'release_notes' => null,
+                'message' => 'SIMAQ ya está actualizado a la última versión.',
+            ]);
+        });
+
+        Event::listen(UpdateDownloaded::class, function (UpdateDownloaded $event): void {
+            app(DesktopUpdaterService::class)->recordEvent('downloaded', [
+                'available_version' => $event->version,
+                'release_name' => $event->releaseName,
+                'release_notes' => $event->releaseNotes,
+                'message' => "Versión v{$event->version} descargada y lista para instalar.",
+            ]);
+        });
+
+        Event::listen(UpdateCancelled::class, function (): void {
+            app(DesktopUpdaterService::class)->recordEvent('cancelled', [
+                'message' => 'La descarga de la actualización fue cancelada.',
+            ]);
         });
     }
 

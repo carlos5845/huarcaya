@@ -30,6 +30,7 @@ use App\Http\Controllers\SaleController;
 use App\Http\Controllers\SalePrintController;
 use App\Http\Controllers\Settings\CompanySettingsController;
 use App\Http\Controllers\SupplierController;
+use App\Http\Controllers\SystemMaintenanceController;
 use App\Http\Controllers\TransferController;
 use App\Http\Controllers\TransferPrintController;
 use App\Http\Controllers\TransferReceiptController;
@@ -285,6 +286,19 @@ Route::middleware(['auth'])->group(function () {
     Route::get('/api/v1/sync/ping', [SyncController::class, 'ping'])->name('sync.ping');
     Route::get('/api/v1/sync/catalog', [SyncController::class, 'getCatalog'])->name('sync.catalog');
     Route::post('/api/v1/sync/batch', [SyncController::class, 'syncBatch'])->name('sync.batch');
+
+    // System Maintenance: Database Backups, Support Logs & Desktop Auto-Updater (Super Admin only)
+    Route::middleware(['role:Super Admin'])->prefix('system/maintenance')->name('system.maintenance.')->group(function () {
+        Route::get('/', [SystemMaintenanceController::class, 'index'])->name('index');
+        Route::post('/backups', [SystemMaintenanceController::class, 'createBackup'])->name('backups.store');
+        Route::get('/backups/{filename}', [SystemMaintenanceController::class, 'downloadBackup'])->name('backups.download');
+        Route::delete('/backups/{filename}', [SystemMaintenanceController::class, 'destroyBackup'])->name('backups.destroy');
+        Route::post('/restore', [SystemMaintenanceController::class, 'restoreBackup'])->name('restore');
+        Route::get('/logs', [SystemMaintenanceController::class, 'downloadLogs'])->name('logs.download');
+        Route::post('/updater/check', [SystemMaintenanceController::class, 'checkUpdates'])->name('updater.check');
+        Route::post('/updater/download', [SystemMaintenanceController::class, 'downloadUpdate'])->name('updater.download');
+        Route::post('/updater/install', [SystemMaintenanceController::class, 'installUpdate'])->name('updater.install');
+    });
 
 });
 

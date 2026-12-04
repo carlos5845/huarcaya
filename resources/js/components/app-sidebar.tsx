@@ -19,6 +19,7 @@ import {
     UserCheck,
     Building,
     ShieldAlert,
+    DatabaseBackup,
 } from 'lucide-react';
 import AppLogo from '@/components/app-logo';
 import { NavMain } from '@/components/nav-main';
@@ -198,6 +199,13 @@ export function AppSidebar() {
             href: '/conflicts',
             icon: ShieldAlert,
             badge: pendingConflictsCount > 0 ? pendingConflictsCount : undefined,
+        });
+    }
+    if (isSuperAdmin) {
+        adminItems.push({
+            title: 'Respaldo y Sistema',
+            href: '/system/maintenance',
+            icon: DatabaseBackup,
         });
     }
 

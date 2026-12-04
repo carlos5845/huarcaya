@@ -14,7 +14,9 @@ export function PwaInstallButton() {
     const { canInstall, isStandalone, promptInstall } = usePwaInstall();
     const [isHelpOpen, setIsHelpOpen] = useState(false);
 
-    if (isStandalone) {
+    const isElectronDesktop = typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
+
+    if (isStandalone || isElectronDesktop) {
         return null;
     }
 

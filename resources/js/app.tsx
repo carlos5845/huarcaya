@@ -213,8 +213,9 @@ if (typeof window !== 'undefined') {
     });
 }
 
-// Register PWA Service Worker
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+// Register PWA Service Worker (skipped inside NativePHP / Electron desktop app)
+const isElectronDesktop = typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator && !isElectronDesktop) {
     window.addEventListener('load', () => {
         navigator.serviceWorker
             .register('/sw.js', { updateViaCache: 'none' })

@@ -1,0 +1,98 @@
+name: Build & Release Windows Desktop (SIMAQ)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versión semántica a compilar (ej. 1.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Installer (.exe)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.5
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: mbstring, pdo_sqlite, sqlite3, gd, zip, intl, bcmath, curl, openssl, fileinfo
+          coverage: none
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Resolve release version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $ver = "${{ inputs.version }}" -replace '^v', ''
+          } else {
+            $ver = "${{ github.ref_name }}" -replace '^v', ''
+          }
+          echo "app_version=$ver" >> $env:GITHUB_OUTPUT
+          echo "Building SIMAQ Desktop v$ver"
+
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist --optimize-autoloader
+
+      - name: Install NPM dependencies
+        run: npm ci
+
+      - name: Prepare Desktop production .env
+        shell: pwsh
+        run: |
+          Copy-Item .env.example .env -Force
+          $envContent = @(
+            "APP_NAME=SIMAQ"
+            "APP_ENV=production"
+            "APP_DEBUG=false"
+            "APP_URL=http://127.0.0.1"
+            "APP_LOCALE=es"
+            "APP_FALLBACK_LOCALE=es"
+            "DB_CONNECTION=sqlite"
+            "SESSION_DRIVER=file"
+            "CACHE_STORE=file"
+            "QUEUE_CONNECTION=sync"
+            "NATIVEPHP_APP_VERSION=${{ steps.version.outputs.app_version }}"
+            "NATIVEPHP_UPDATER_ENABLED=true"
+            "NATIVEPHP_UPDATER_PROVIDER=github"
+            "NATIVEPHP_UPDATER_AUTO_DOWNLOAD=true"
+            "NATIVEPHP_AUTO_INSTALL_ON_APP_QUIT=true"
+            "GITHUB_OWNER=${{ github.repository_owner }}"
+            "GITHUB_REPO=${{ github.event.repository.name }}"
+            "GITHUB_PRIVATE=false"
+            "GITHUB_RELEASE_TYPE=release"
+            "GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}"
+          )
+          Set-Content -Path .env -Value $envContent -Encoding UTF8
+          php artisan key:generate --force --no-interaction
+
+      - name: Build frontend assets (Vite + Wayfinder)
+        run: |
+          php artisan wayfinder:generate --no-interaction
+          npm run build
+
+      - name: Install NativePHP Electron runtime
+        run: php artisan native:install --no-interaction
+
+      - name: Build & Publish Windows Installer to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: php artisan native:build win --publish --no-interaction
